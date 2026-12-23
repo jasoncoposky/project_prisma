@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Prisma — Multi-Lens &lt;prisma-canvas&gt; Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100vh;
+      background: #070a12;
+      color: #e2e8f0;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      overflow: hidden;
+    }
+    .demo-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: #0d1322;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.02em;
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #6366f1, #06b6d4);
+      color: #fff;
+      font-size: 14px;
+    }
+    .lens-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: #161f33;
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #6366f1;
+      border-color: #818cf8;
+      color: #ffffff;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .event-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #94a3b8;
+      background: #111827;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    prisma-canvas {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-bar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <span>Project Prisma</span>
+      <span style="color:#64748b;font-weight:400;font-size:12.5px;">&lt;prisma-canvas&gt;</span>
+    </div>
+    <div class="lens-tabs" id="lensTabs"></div>
+    <div class="actions">
+      <span class="event-pill" id="eventLog">Ready</span>
+      <button class="tab-btn" id="exportBtn">Export JSON</button>
+    </div>
+  </div>
+
+  <prisma-canvas id="canvas" lens="lithos-pep"></prisma-canvas>
+
+  <script type="module">
+    import { listLenses, SAMPLE_DATASETS } from '../src/index.js';
+
+    const canvas = document.getElementById('canvas');
+    const tabsEl = document.getElementById('lensTabs');
+    const logEl = document.getElementById('eventLog');
+    const exportBtn = document.getElementById('exportBtn');
+
+    const params = new URLSearchParams(window.location.search);
+    const initialLens = params.get('lens') || 'lithos-pep';
+    const initialDrill = params.get('drill');
+
+    function renderTabs(activeId) {
+      tabsEl.innerHTML = '';
+      for (const lens of listLenses()) {
+        const b = document.createElement('button');
+        b.className = 'tab-btn' + (lens.id === activeId ? ' active' : '');
+        b.textContent = lens.name;
+        b.addEventListener('click', () => {
+          canvas.setGraph(SAMPLE_DATASETS[lens.id]);
+          renderTabs(lens.id);
+        });
+        tabsEl.appendChild(b);
+      }
+    }
+
+    canvas.addEventListener('prisma-select', (e) => {
+      logEl.textContent = `select: ${e.detail.nodeId}`;
+    });
+    canvas.addEventListener('prisma-drill', (e) => {
+      logEl.textContent = `drill L${e.detail.level}: ${e.detail.scopeId ?? 'root'}`;
+    });
+    canvas.addEventListener('prisma-change', (e) => {
+      logEl.textContent = `change: ${e.detail.reason}`;
+    });
+    canvas.addEventListener('prisma-connect', (e) => {
+      logEl.textContent = `connect: ${e.detail.edge.source} -> ${e.detail.edge.target}`;
+    });
+
+    exportBtn.addEventListener('click', () => {
+      const json = JSON.stringify(canvas.exportGraph(), null, 2);
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(json).catch(() => {});
+      }
+      logEl.textContent = `exported ${json.length} bytes`;
+    });
+
+    canvas.setGraph(SAMPLE_DATASETS[initialLens] || SAMPLE_DATASETS['lithos-pep']);
+    renderTabs(canvas.lens);
+    if (initialDrill) {
+      canvas.drillInto(initialDrill);
+    }
+  </script>
+</body>
+</html>
