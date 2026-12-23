@@ -40,13 +40,27 @@ Project Prisma renders and manipulates graphs across **three semantic zoom level
 </script>
 ```
 
-### 2. Run the Standalone Demo & Verification Suites
+### 2. Run the Standalone Demo, Live Studio & Verification Suites
 
 ```bash
-npm test              # Node native unit tests (PrismaGraph, layout, undo/redo, lenses)
-npm run verify:browser # Headless Chrome DOM + visual screenshot suite (desktop & mobile)
-npm run demo          # Serves standalone demo at http://localhost:4173
+npm test               # Node native unit tests (PrismaGraph, layout, undo/redo, lenses, live CDC)
+npm run verify:browser # Headless Chrome DOM + visual screenshot suite (demo + Studio, desktop & mobile)
+npm run demo           # Serves standalone <prisma-canvas> demo at http://localhost:4173/demo/
+npm run studio         # Serves Prisma Live Studio workbench at http://localhost:4173/demo/studio.html
 ```
+
+### 3. Stream Real-Time MorpheKVG / Telos Agent Deltas (`morphe_cdc_relay`)
+
+Launch `morphe_cdc_relay` (from `l3kvg`) pointing at a MorpheKVG or MorpheKV `ZMQ_PUB` CDC endpoint and serve Prisma Live Studio directly from the relay:
+
+```bash
+./l3kvg/build/morphe_cdc_relay \
+  --sub tcp://127.0.0.1:5558 \
+  --port 8090 \
+  --static /path/to/project_prisma
+```
+
+Then open `http://127.0.0.1:8090/demo/studio.html` (or append `?simulate=1` to run the built-in 8-step Telos agent swarm CDC replay offline).
 
 ---
 
@@ -58,11 +72,20 @@ npm run demo          # Serves standalone demo at http://localhost:4173
 - `setLens(lensId, { loadSample })` — Switch active lens (built-in or registered via `registerLens(...)`).
 - `drillInto(nodeId | null)` / `zoomUp()` — Navigate hierarchical semantic zoom levels.
 - `setZoom(scale)` / `zoomToFit()` — Control viewport zoom & auto-framing.
+- `setInspectorOpen(bool)` (or `hide-inspector` attribute) — Collapse or expand the built-in inspector panel.
+- `highlightNode(nodeId, durationMs)` — Visually pulse a node card when touched by a live CDC delta (respects `prefers-reduced-motion`).
+- `applyCdcEvent(ev, opts)` — Patch a live MorpheKVG/MorpheKV CDC event (`node_put`, `node_del`, `edge_put`, `edge_del`, `kv_put`) onto the canvas without polluting user undo history.
+
+### Live CDC Module (`./src/live/cdc-client.js` / `@morphe/prisma/live`)
+- `PrismaCdcClient({ url, prefix, onEvent, onStatus })` — Zero-dependency `EventSource` SSE client with `Last-Event-ID` resume and pause/buffer controls.
+- `applyCdcEventToGraph(graph, ev, { autoLayoutNew })` — Pure headless delta applier usable in Node or the browser.
+- `createSwarmReplayEvents()` — Deterministic 8-step Telos + MorpheKVG swarm CDC replay script.
 
 ### Standard DOM `CustomEvent`s (`bubbles: true, composed: true`)
 - `prisma-select`: `{ nodeId, node }`
 - `prisma-drill`: `{ scopeId, level, breadcrumbs }`
 - `prisma-change`: `{ reason, graph, ... }`
+- `prisma-cdc`: `{ event, result, graph }`
 - `prisma-connect`: `{ edge }`
 - `prisma-lens-change`: `{ lens, lensMeta }`
 

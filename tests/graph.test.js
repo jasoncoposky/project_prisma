@@ -78,12 +78,12 @@ test('layered auto-layout orders DAG dependencies strictly left-to-right', () =>
   const g = PrismaGraph.fromJSON(SAMPLE_DATASETS['telos-workspace']);
   g.autoLayout(null);
 
-  const hashNode = g.getNode('mod:lite3_hash');
-  const readNode = g.getNode('mod:lite3_btree_read');
-  const writeNode = g.getNode('mod:lite3_btree_write');
+  const hashNode = g.getNode('mod:morphe_hash');
+  const readNode = g.getNode('mod:morphe_btree_read');
+  const writeNode = g.getNode('mod:morphe_btree_write');
 
-  assert.ok(hashNode.x < readNode.x, 'lite3_hash must sit left of lite3_btree_read');
-  assert.ok(readNode.x < writeNode.x, 'lite3_btree_read must sit left of lite3_btree_write');
+  assert.ok(hashNode.x < readNode.x, 'morphe_hash must sit left of morphe_btree_read');
+  assert.ok(readNode.x < writeNode.x, 'morphe_btree_read must sit left of morphe_btree_write');
 });
 
 test('custom lenses can be registered without modifying core code', () => {

@@ -1,6 +1,7 @@
 import { PrismaGraph } from '../model/graph.js';
 import { getLens, listLenses } from '../lenses/index.js';
 import { SAMPLE_DATASETS } from '../samples/datasets.js';
+import { applyCdcEventToGraph } from '../live/cdc-client.js';
 
 const STYLES = `
 :host {
@@ -10,7 +11,6 @@ const STYLES = `
   --prisma-border: rgba(148, 163, 184, 0.22);
   --prisma-text: #e2e8f0;
   --prisma-muted: #94a3b8;
-  --prisma-accent: #6366f1;
   --prisma-radius: 12px;
   --prisma-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --prisma-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -73,8 +73,8 @@ const STYLES = `
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  background: rgba(99, 102, 241, 0.16);
-  border: 1px solid var(--prisma-accent);
+  background: color-mix(in srgb, var(--prisma-accent, var(--prisma-lens-accent, #6366f1)) 16%, transparent);
+  border: 1px solid var(--prisma-accent, var(--prisma-lens-accent, #6366f1));
   color: #f8fafc;
 }
 
@@ -82,7 +82,7 @@ const STYLES = `
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--prisma-accent);
+  background: var(--prisma-accent, var(--prisma-lens-accent, #6366f1));
 }
 
 .breadcrumbs {
@@ -139,14 +139,14 @@ const STYLES = `
 }
 
 .btn-primary {
-  background: var(--prisma-accent);
-  border-color: var(--prisma-accent);
-  color: #ffffff;
+  background: var(--prisma-accent, var(--prisma-lens-accent, #6366f1));
+  border-color: var(--prisma-accent, var(--prisma-lens-accent, #6366f1));
+  color: var(--prisma-accent-ink, #ffffff);
 }
 
 .btn-primary:hover:not(:disabled) {
   filter: brightness(1.12);
-  background: var(--prisma-accent);
+  background: var(--prisma-accent, var(--prisma-lens-accent, #6366f1));
 }
 
 /* Main Viewport */
@@ -157,6 +157,17 @@ const STYLES = `
   background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
   background-size: 24px 24px;
   cursor: grab;
+}
+
+.node-card.cdc-live {
+  border-color: #22c55e !important;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .node-card.cdc-live {
+    transition: border-color 180ms ease-out, box-shadow 260ms ease-out;
+  }
 }
 
 .viewport.panning { cursor: grabbing; }
@@ -494,7 +505,7 @@ svg.edges-layer {
 
 export class PrismaCanvas extends HTMLElement {
   static get observedAttributes() {
-    return ['lens', 'readonly'];
+    return ['lens', 'readonly', 'hide-inspector'];
   }
 
   constructor() {
@@ -512,6 +523,7 @@ export class PrismaCanvas extends HTMLElement {
     this._dragState = null;
     this._panState = null;
     this._readonly = false;
+    this._highlightedNodes = new Map();
   }
 
   connectedCallback() {
@@ -520,7 +532,7 @@ export class PrismaCanvas extends HTMLElement {
       this.setLens(attrLens, { loadSample: true, silent: true });
     }
     this._readonly = this.hasAttribute('readonly');
-    if (typeof window !== 'undefined' && window.innerWidth <= 720) {
+    if (this.hasAttribute('hide-inspector') || (typeof window !== 'undefined' && window.innerWidth <= 720)) {
       this._inspectorOpen = false;
     }
     this._render();
@@ -538,7 +550,15 @@ export class PrismaCanvas extends HTMLElement {
     } else if (name === 'readonly') {
       this._readonly = newVal !== null;
       this._render();
+    } else if (name === 'hide-inspector') {
+      this._inspectorOpen = newVal === null;
+      this._render();
     }
+  }
+
+  setInspectorOpen(open) {
+    this._inspectorOpen = Boolean(open);
+    this._render();
   }
 
   // ---- Public API ----
@@ -549,6 +569,43 @@ export class PrismaCanvas extends HTMLElement {
 
   get lens() {
     return this._graph.lens;
+  }
+
+  get scopeId() {
+    return this._scopeId;
+  }
+
+  highlightNode(nodeId, durationMs = 1500) {
+    if (!nodeId || !this._graph.getNode(nodeId)) return false;
+    const prev = this._highlightedNodes.get(nodeId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this._highlightedNodes.delete(nodeId);
+      const el = this.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(nodeId)}"]`);
+      if (el) el.classList.remove('cdc-live');
+    }, Math.max(200, durationMs));
+    this._highlightedNodes.set(nodeId, timer);
+    const el = this.shadowRoot?.querySelector(`[data-node-id="${CSS.escape(nodeId)}"]`);
+    if (el) el.classList.add('cdc-live');
+    return true;
+  }
+
+  applyCdcEvent(ev, opts = {}) {
+    const res = applyCdcEventToGraph(this._graph, ev, opts);
+    if (res.changed) {
+      if (this._scopeId && !this._graph.getNode(this._scopeId)) {
+        this._scopeId = null;
+      }
+      this._render();
+      if (opts.autoFit !== false && (res.action === 'addNode' || res.action === 'addEdge')) {
+        this.zoomToFit();
+      }
+      if (res.touchedNodeId) {
+        this.highlightNode(res.touchedNodeId, opts.highlightMs ?? 1500);
+      }
+      this._emit('prisma-cdc', { event: ev, result: res, graph: this.exportGraph() });
+    }
+    return res;
   }
 
   setGraph(data) {
@@ -877,6 +934,7 @@ export class PrismaCanvas extends HTMLElement {
       .map((n) => {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
         const sel = n.id === this._selectedNodeId ? ' selected' : '';
+        const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
         const drillable = this._graph.canDrillInto(n.id);
         const inPorts = n.inputs
           .map((p, idx) => {
@@ -898,7 +956,7 @@ export class PrismaCanvas extends HTMLElement {
           .join('');
 
         return `
-          <div class="node-card${sel}" data-node-id="${this._esc(n.id)}"
+          <div class="node-card${sel}${liveCls}" data-node-id="${this._esc(n.id)}"
                style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;--node-color:${this._esc(kindMeta.color)}">
             ${inPorts}${outPorts}
             <div class="node-header">
@@ -940,7 +998,7 @@ export class PrismaCanvas extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
-      <div class="${shellClass}" style="--prisma-accent:${this._esc(lens.accent)}">
+      <div class="${shellClass}" style="--prisma-lens-accent:${this._esc(lens.accent)}">
         <header class="topbar">
           <div class="topbar-left">
             <span class="lens-pill"><span class="lens-dot"></span>${this._esc(lens.name)}</span>

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>Prisma Live Studio — Real-Time Telos &amp; MorpheKVG Workbench</title>
+  <link rel="stylesheet" href="../src/live/studio.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-canvas">Skip to graph canvas</a>
+
+  <div class="studio-shell">
+    <header class="studio-header">
+      <div class="header-group">
+        <a class="brand-lockup" href="./studio.html" translate="no">
+          <span class="brand-glyph" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
+              <line x1="12" y1="22" x2="12" y2="15.5"></line>
+              <polyline points="22 8.5 12 15.5 2 8.5"></polyline>
+            </svg>
+          </span>
+          <h1 class="brand-title">Prisma Live Studio</h1>
+        </a>
+
+        <span class="header-divider" aria-hidden="true"></span>
+
+        <div class="lens-select-wrap">
+          <label class="field-label" for="lensSelect">Lens</label>
+          <select class="studio-select" id="lensSelect" name="lens"></select>
+        </div>
+      </div>
+
+      <div class="header-group">
+        <label class="field-label" for="sseUrlInput">CDC relay</label>
+        <input
+          class="studio-input"
+          id="sseUrlInput"
+          name="cdc_stream_url"
+          type="url"
+          value="http://127.0.0.1:8090/api/cdc/stream"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button class="btn btn-signal" id="connectBtn" type="button">Connect stream</button>
+        <button class="btn" id="pauseBtn" type="button" disabled>Pause</button>
+        <button class="btn" id="simulateBtn" type="button">Simulate swarm</button>
+        <span class="connection-pill" id="connectionPill" data-state="disconnected">
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <circle cx="5" cy="5" r="4" fill="currentColor"></circle>
+          </svg>
+          <span id="connectionText">Offline</span>
+        </span>
+      </div>
+    </header>
+
+    <aside class="rail-left" aria-label="Workspace modules and active agents">
+      <section class="rail-section">
+        <div class="rail-header">
+          <h2 class="rail-title">Swarm agents</h2>
+          <span class="rail-count" id="agentCount">0</span>
+        </div>
+        <div class="rail-scroll">
+          <ul class="agent-list" id="agentList"></ul>
+        </div>
+      </section>
+
+      <section class="rail-section grow">
+        <div class="rail-header">
+          <h2 class="rail-title">Workspace modules</h2>
+          <span class="rail-count" id="moduleCount">0</span>
+        </div>
+        <div class="rail-scroll">
+          <ul class="module-list" id="moduleList"></ul>
+        </div>
+      </section>
+    </aside>
+
+    <main class="canvas-main" id="main-canvas" tabindex="-1">
+      <prisma-canvas id="studioCanvas" lens="telos-workspace" hide-inspector></prisma-canvas>
+    </main>
+
+    <aside class="rail-right" aria-label="Live MorpheKVG CDC event stream">
+      <div class="rail-header">
+        <h2 class="rail-title">Live CDC stream</h2>
+        <span class="rail-count" id="eventCount">0</span>
+      </div>
+
+      <div class="stream-controls">
+        <label class="sr-only" for="topicFilterInput">Filter events by topic</label>
+        <input
+          class="studio-input"
+          id="topicFilterInput"
+          name="topic_filter"
+          type="search"
+          placeholder="Filter topic (e.g. graph.node.)…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button class="btn" id="clearFeedBtn" type="button">Clear</button>
+      </div>
+
+      <div class="rail-scroll" tabindex="0" role="region" aria-label="CDC event log">
+        <ul class="event-feed" id="eventFeed"></ul>
+      </div>
+
+      <section class="payload-pane" aria-label="Selected CDC envelope payload">
+        <h3 class="rail-title">Decoded Morphe envelope</h3>
+        <pre class="payload-pre" id="payloadPre" translate="no">Select an event to inspect its decoded Morphe envelope.</pre>
+      </section>
+    </aside>
+
+    <footer class="studio-footer">
+      <div class="live-status-region" id="liveStatus" role="status" aria-live="polite"></div>
+      <div class="telemetry-strip" translate="no">
+        <span class="telemetry-kv">seq <strong id="statSeq">0</strong></span>
+        <span class="telemetry-kv">hlc <strong id="statHlc">—</strong></span>
+        <span class="telemetry-kv">nodes <strong id="statNodes">0</strong></span>
+        <span class="telemetry-kv">edges <strong id="statEdges">0</strong></span>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="../src/live/studio.js"></script>
+</body>
+</html>
