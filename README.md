@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="prisma-logo.jpg" alt="Project Prisma — Standalone Zero-Dependency ESM Multi-Lens Web Component &amp; Interactive Studio" width="100%" />
+</p>
+
 # Project Prisma (`<prisma-canvas>` & Interactive Studio)
 
 **Standalone, zero-dependency ESM Multi-Lens Visual Programming Workbench & `<prisma-canvas>` Web Component for the Morphe · Lithos · Dendron · Telos ecosystem.**
