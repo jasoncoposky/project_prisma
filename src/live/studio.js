@@ -11,6 +11,8 @@ const sseUrlInput = document.getElementById('sseUrlInput');
 const connectBtn = document.getElementById('connectBtn');
 const pauseBtn = document.getElementById('pauseBtn');
 const simulateBtn = document.getElementById('simulateBtn');
+const loadSampleBtn = document.getElementById('loadSampleBtn');
+const workspaceRailTitleEl = document.getElementById('workspaceRailTitle');
 const connectionPill = document.getElementById('connectionPill');
 const connectionText = document.getElementById('connectionText');
 const moduleListEl = document.getElementById('moduleList');
@@ -33,6 +35,8 @@ const state = {
   selectedEventIdx: -1,
   topicFilter: '',
   paused: false,
+  showingSample: false,
+  workspaceName: '',
   simTimer: null,
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
@@ -213,17 +217,37 @@ function handleIncomingCdc(ev) {
   }
 
   const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
+  if (p.workspace && (ev.key === 'telos:ws:session' || String(ev.topic || '').includes('telos:ws:session'))) {
+    state.workspaceName = String(p.workspace);
+    if (workspaceRailTitleEl) {
+      workspaceRailTitleEl.textContent = `Workspace · ${state.workspaceName}`;
+    }
+  }
   if (p.agent) {
     const role = String(p.agent);
     state.agents.set(role, {
       role,
       status: p.status === 'verified' ? 'verified' : 'proving',
-      task: String(p.summary || p.subtitle || p.title || ev.topic),
+      task: String(p.summary || p.subtitle || p.title || (p.workspace ? `Workspace ${p.workspace}` : ev.topic)),
     });
     renderAgents();
   }
 
+  // Clear offline static sample automatically when live CDC topology starts streaming
+  const isLiveStreamEvent = !state.simTimer;
+  if (
+    isLiveStreamEvent &&
+    state.showingSample &&
+    (ev.op === 'node_put' || ev.op === 'edge_put' || (p.reset === true && String(ev.key || '').includes('telos:ws:session')))
+  ) {
+    canvas.setGraph({ lens: lensSelect.value, title: state.workspaceName || 'Live workspace', nodes: [], edges: [] });
+    state.showingSample = false;
+  }
+
   const res = canvas.applyCdcEvent(ev, { autoLayoutNew: true });
+  if (res.action === 'resetSession') {
+    state.showingSample = false;
+  }
   renderModuleTree();
   renderFeed();
   updateTelemetry();
@@ -297,14 +321,20 @@ const initialStream = urlParams.get('stream');
 const autoSimulate = urlParams.get('simulate') === '1';
 
 lensSelect.value = SAMPLE_DATASETS[initialLens] ? initialLens : 'telos-workspace';
-canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
-
 if (initialStream) {
   sseUrlInput.value = initialStream;
+  // In live stream mode (?stream=...), start with a clean canvas so static sample modules never mix with live workspaces
+  canvas.setGraph({ lens: lensSelect.value, title: 'Live CDC workspace', nodes: [], edges: [] });
+  state.showingSample = false;
+} else {
+  canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
+  state.showingSample = true;
 }
 
 lensSelect.addEventListener('change', () => {
   canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
+  state.showingSample = true;
+  if (workspaceRailTitleEl) workspaceRailTitleEl.textContent = 'Workspace modules';
   renderModuleTree();
   updateTelemetry();
   announce(`Switched workspace lens to ${lensSelect.value}`);
@@ -349,6 +379,20 @@ simulateBtn.addEventListener('click', () => {
     startSimulation();
   }
 });
+
+if (loadSampleBtn) {
+  loadSampleBtn.addEventListener('click', () => {
+    stopSimulation();
+    cdcClient.disconnect();
+    canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
+    state.showingSample = true;
+    state.workspaceName = '';
+    if (workspaceRailTitleEl) workspaceRailTitleEl.textContent = 'Workspace modules';
+    renderModuleTree();
+    updateTelemetry();
+    announce(`Loaded offline ${lensSelect.value} sample dataset`);
+  });
+}
 
 topicFilterInput.addEventListener('input', () => {
   state.topicFilter = topicFilterInput.value;

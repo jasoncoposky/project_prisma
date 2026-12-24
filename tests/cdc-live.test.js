@@ -46,3 +46,68 @@ test('applyCdcEventToGraph applies node_put, edge_put, kv_put annotation, edge_d
   assert.equal(delNodeRes.changed, true);
   assert.equal(graph.getNode('mod_cdc_bus'), null);
 });
+
+test('telos:ws:session reset clears stale sample nodes and wires Level-1 CALLS edges cleanly', () => {
+  const graph = PrismaGraph.fromJSON(SAMPLE_DATASETS['telos-workspace']);
+  assert.ok(graph.nodes.size > 0, 'Sample graph starts non-empty');
+
+  const resetRes = applyCdcEventToGraph(graph, {
+    op: 'kv_put',
+    topic: 'graph.kv.put.telos:ws:session',
+    key: 'telos:ws:session',
+    payload: {
+      workspace: 'libconveyor',
+      status: 'proving',
+      agent: 'Verifier',
+      reset: true,
+      modules: ['conveyor_pipeline'],
+    },
+  });
+  assert.equal(resetRes.changed, true);
+  assert.equal(resetRes.action, 'resetSession');
+  assert.equal(graph.nodes.size, 0, 'Session reset must clear prior sample modules');
+  assert.equal(graph.edges.size, 0, 'Session reset must clear prior sample edges');
+  assert.equal(graph.title, 'libconveyor');
+
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: { id: 'mod:conveyor_pipeline', level: 0, kind: 'module', title: 'conveyor_pipeline' },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: {
+      id: 'fn:conveyor_pipeline:fn:submit',
+      parentId: 'mod:conveyor_pipeline',
+      level: 1,
+      kind: 'function',
+      title: 'submit',
+    },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: {
+      id: 'fn:conveyor_pipeline:fn:flush',
+      parentId: 'mod:conveyor_pipeline',
+      level: 1,
+      kind: 'function',
+      title: 'flush',
+    },
+  });
+  const callRes = applyCdcEventToGraph(graph, {
+    op: 'edge_put',
+    label: 'CALLS',
+    payload: {
+      id: 'call:fn:conveyor_pipeline:fn:submit->fn:conveyor_pipeline:fn:flush',
+      source: 'fn:conveyor_pipeline:fn:submit',
+      target: 'fn:conveyor_pipeline:fn:flush',
+      label: 'CALLS',
+    },
+  });
+  assert.equal(callRes.changed, true);
+  assert.equal(callRes.action, 'addEdge');
+
+  const l1Edges = graph.getEdgesForScope('mod:conveyor_pipeline');
+  assert.equal(l1Edges.length, 1, 'Drilling into module must surface Level-1 CALLS edge');
+  assert.equal(l1Edges[0].label, 'CALLS');
+  assert.equal(l1Edges[0].kind, 'call');
+});

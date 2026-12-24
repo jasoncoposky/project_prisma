@@ -593,7 +593,12 @@ export class PrismaCanvas extends HTMLElement {
   applyCdcEvent(ev, opts = {}) {
     const res = applyCdcEventToGraph(this._graph, ev, opts);
     if (res.changed) {
-      if (this._scopeId && !this._graph.getNode(this._scopeId)) {
+      if (res.action === 'resetSession') {
+        this._scopeId = null;
+        this._selectedNodeId = null;
+        this._selectedEdgeId = null;
+        this._pendingWire = null;
+      } else if (this._scopeId && !this._graph.getNode(this._scopeId)) {
         this._scopeId = null;
       }
       this._render();

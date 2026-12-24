@@ -167,13 +167,17 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
           target: dstId,
           targetPort: payload.targetPort ?? dstNode?.inputs?.[0]?.id ?? 'in',
           label,
-          kind: String(payload.kind ?? 'flow'),
+          kind: String(payload.kind ?? (label === 'CALLS' ? 'call' : 'flow')),
           props: { weight: ev.weight ?? 1.0, ...payload },
         },
         { recordHistory: false }
       );
       if (autoLayoutNew) {
-        graph.autoLayout(srcNode?.parentId ?? null, { recordHistory: false });
+        const layoutScope =
+          srcNode?.parentId !== undefined && srcNode?.parentId === dstNode?.parentId
+            ? srcNode.parentId
+            : null;
+        graph.autoLayout(layoutScope, { recordHistory: false });
       }
       return { changed: true, touchedNodeId: dstId, touchedEdgeId: edgeId, action: 'addEdge' };
     } catch {
@@ -203,8 +207,26 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
   }
 
   if (op === 'kv_put' || op === 'put') {
-    // Blackboard / Telos status KV updates can annotate an existing node if payload.nodeId is set
     const payload = ev && typeof ev.payload === 'object' && ev.payload !== null ? ev.payload : null;
+    const key = String(ev.key ?? '');
+    const topic = String(ev.topic ?? '');
+    if (
+      payload?.reset === true &&
+      (key === 'telos:ws:session' || topic.includes('telos:ws:session'))
+    ) {
+      graph.nodes.clear();
+      graph.edges.clear();
+      if (payload.workspace) {
+        graph.title = String(payload.workspace);
+      }
+      graph.meta = {
+        ...(graph.meta && typeof graph.meta === 'object' ? graph.meta : {}),
+        workspace: payload.workspace ? String(payload.workspace) : '',
+        status: payload.status ? String(payload.status) : '',
+      };
+      return { changed: true, touchedNodeId: null, touchedEdgeId: null, action: 'resetSession' };
+    }
+    // Blackboard / Telos status KV updates can annotate an existing node if payload.nodeId is set
     const targetId = payload?.nodeId ? String(payload.nodeId) : null;
     if (targetId && graph.getNode(targetId)) {
       const cur = graph.getNode(targetId);

@@ -46,6 +46,7 @@
         <button class="btn btn-signal" id="connectBtn" type="button">Connect stream</button>
         <button class="btn" id="pauseBtn" type="button" disabled>Pause</button>
         <button class="btn" id="simulateBtn" type="button">Simulate swarm</button>
+        <button class="btn" id="loadSampleBtn" type="button">Load sample</button>
         <span class="connection-pill" id="connectionPill" data-state="disconnected">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
             <circle cx="5" cy="5" r="4" fill="currentColor"></circle>
@@ -68,7 +69,7 @@
 
       <section class="rail-section grow">
         <div class="rail-header">
-          <h2 class="rail-title">Workspace modules</h2>
+          <h2 class="rail-title" id="workspaceRailTitle">Workspace modules</h2>
           <span class="rail-count" id="moduleCount">0</span>
         </div>
         <div class="rail-scroll">
