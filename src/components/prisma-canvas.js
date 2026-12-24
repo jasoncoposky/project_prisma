@@ -524,6 +524,13 @@ export class PrismaCanvas extends HTMLElement {
     this._panState = null;
     this._readonly = false;
     this._highlightedNodes = new Map();
+    this._cdcRaf = null;
+    this._cdcDirtyScopes = new Set();
+    this._cdcNeedFit = false;
+    this._cdcLastTouched = null;
+    this._cdcLastHighlightMs = 1500;
+    this._cdcLastEvent = null;
+    this._cdcLastRes = null;
   }
 
   connectedCallback() {
@@ -540,6 +547,10 @@ export class PrismaCanvas extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (this._cdcRaf !== null) {
+      clearTimeout(this._cdcRaf);
+      this._cdcRaf = null;
+    }
     this._unbindGlobalListeners();
   }
 
@@ -590,25 +601,102 @@ export class PrismaCanvas extends HTMLElement {
     return true;
   }
 
+  flushCdcRender() {
+    if (this._cdcRaf !== null) {
+      clearTimeout(this._cdcRaf);
+      this._cdcRaf = null;
+    }
+    if (
+      this._cdcDirtyScopes.size === 0 &&
+      !this._cdcNeedFit &&
+      !this._cdcLastTouched &&
+      !this._cdcLastEvent
+    ) {
+      return;
+    }
+    this._flushCdcRender();
+  }
+
+  _flushCdcRender() {
+    this._cdcRaf = null;
+    if (this._cdcDirtyScopes.size > 0) {
+      for (const scope of this._cdcDirtyScopes) {
+        if (scope === null || this._graph.getNode(scope)) {
+          this._graph.autoLayout(scope, { recordHistory: false });
+        }
+      }
+      this._cdcDirtyScopes.clear();
+    }
+    if (this._scopeId && !this._graph.getNode(this._scopeId)) {
+      this._scopeId = null;
+    }
+    this._render();
+    if (this._cdcNeedFit) {
+      this._cdcNeedFit = false;
+      this.zoomToFit();
+    }
+    if (this._cdcLastTouched) {
+      const nid = this._cdcLastTouched;
+      this._cdcLastTouched = null;
+      this.highlightNode(nid, this._cdcLastHighlightMs);
+    }
+    if (this._cdcLastEvent) {
+      const ev = this._cdcLastEvent;
+      const res = this._cdcLastRes;
+      this._cdcLastEvent = null;
+      this._cdcLastRes = null;
+      this._emit('prisma-cdc', { event: ev, result: res });
+    }
+  }
+
   applyCdcEvent(ev, opts = {}) {
-    const res = applyCdcEventToGraph(this._graph, ev, opts);
+    const canBatch = !opts.sync && typeof setTimeout === 'function';
+    const res = applyCdcEventToGraph(
+      this._graph,
+      ev,
+      canBatch ? { ...opts, autoLayoutNew: false } : opts
+    );
     if (res.changed) {
       if (res.action === 'resetSession') {
         this._scopeId = null;
         this._selectedNodeId = null;
         this._selectedEdgeId = null;
         this._pendingWire = null;
+        this._cdcDirtyScopes.clear();
       } else if (this._scopeId && !this._graph.getNode(this._scopeId)) {
         this._scopeId = null;
       }
-      this._render();
-      if (opts.autoFit !== false && (res.action === 'addNode' || res.action === 'addEdge')) {
-        this.zoomToFit();
+
+      if (!canBatch) {
+        this._render();
+        if (opts.autoFit !== false && (res.action === 'addNode' || res.action === 'addEdge')) {
+          this.zoomToFit();
+        }
+        if (res.touchedNodeId) {
+          this.highlightNode(res.touchedNodeId, opts.highlightMs ?? 1500);
+        }
+        this._emit('prisma-cdc', { event: ev, result: res, graph: this.exportGraph() });
+        return res;
+      }
+
+      if (opts.autoLayoutNew !== false && (res.action === 'addNode' || res.action === 'addEdge')) {
+        this._cdcDirtyScopes.add(res.layoutScope ?? null);
+      }
+      if (
+        opts.autoFit !== false &&
+        (res.action === 'addNode' || res.action === 'addEdge' || res.action === 'resetSession')
+      ) {
+        this._cdcNeedFit = true;
       }
       if (res.touchedNodeId) {
-        this.highlightNode(res.touchedNodeId, opts.highlightMs ?? 1500);
+        this._cdcLastTouched = res.touchedNodeId;
+        this._cdcLastHighlightMs = opts.highlightMs ?? 1500;
       }
-      this._emit('prisma-cdc', { event: ev, result: res, graph: this.exportGraph() });
+      this._cdcLastEvent = ev;
+      this._cdcLastRes = res;
+      if (this._cdcRaf === null) {
+        this._cdcRaf = setTimeout(() => this._flushCdcRender(), 16);
+      }
     }
     return res;
   }

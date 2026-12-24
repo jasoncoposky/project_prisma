@@ -103,7 +103,7 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
     if (autoLayoutNew) {
       graph.autoLayout(meta.parentId, { recordHistory: false });
     }
-    return { changed: true, touchedNodeId: meta.id, touchedEdgeId: null, action: 'addNode' };
+    return { changed: true, touchedNodeId: meta.id, touchedEdgeId: null, layoutScope: meta.parentId, action: 'addNode' };
   }
 
   if (op === 'node_del') {
@@ -172,14 +172,14 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
         },
         { recordHistory: false }
       );
+      const layoutScope =
+        srcNode?.parentId !== undefined && srcNode?.parentId === dstNode?.parentId
+          ? srcNode.parentId
+          : null;
       if (autoLayoutNew) {
-        const layoutScope =
-          srcNode?.parentId !== undefined && srcNode?.parentId === dstNode?.parentId
-            ? srcNode.parentId
-            : null;
         graph.autoLayout(layoutScope, { recordHistory: false });
       }
-      return { changed: true, touchedNodeId: dstId, touchedEdgeId: edgeId, action: 'addEdge' };
+      return { changed: true, touchedNodeId: dstId, touchedEdgeId: edgeId, layoutScope, action: 'addEdge' };
     } catch {
       return { changed: false, touchedNodeId: null, touchedEdgeId: null, action: 'duplicateEdge' };
     }

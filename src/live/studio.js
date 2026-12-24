@@ -38,6 +38,14 @@ const state = {
   showingSample: false,
   workspaceName: '',
   simTimer: null,
+  renderRaf: null,
+  dirtyAgents: false,
+  dirtyTree: false,
+  dirtyFeed: false,
+  dirtyPayload: false,
+  lastSeq: null,
+  lastHlc: null,
+  lastAnnounce: '',
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -59,10 +67,14 @@ function setConnectionUI(mode, label) {
 }
 
 function updateTelemetry() {
-  const g = canvas.exportGraph();
-  statNodesEl.textContent = String(g.nodes.length);
-  statEdgesEl.textContent = String(g.edges.length);
-  moduleCountEl.textContent = String(g.nodes.filter((n) => n.parentId === null).length);
+  const g = canvas.graph;
+  statNodesEl.textContent = String(g.nodes.size);
+  statEdgesEl.textContent = String(g.edges.size);
+  let rootCount = 0;
+  for (const n of g.nodes.values()) {
+    if (n.parentId === null) ++rootCount;
+  }
+  moduleCountEl.textContent = String(rootCount);
   eventCountEl.textContent = String(state.events.length);
 }
 
@@ -98,8 +110,10 @@ function renderAgents() {
 }
 
 function renderModuleTree() {
-  const g = canvas.exportGraph();
-  const rootNodes = g.nodes.filter((n) => n.parentId === null);
+  const rootNodes = [];
+  for (const n of canvas.graph.nodes.values()) {
+    if (n.parentId === null) rootNodes.push(n);
+  }
   moduleListEl.innerHTML = '';
   for (const node of rootNodes) {
     const li = document.createElement('li');
@@ -136,12 +150,17 @@ function renderModuleTree() {
 
 function renderFeed() {
   const filter = state.topicFilter.trim().toLowerCase();
-  const visible = state.events.filter(
-    (ev) =>
+  const visible = [];
+  for (let idx = 0; idx < state.events.length; ++idx) {
+    const ev = state.events[idx];
+    if (
       !filter ||
       String(ev.topic || '').toLowerCase().includes(filter) ||
       String(ev.op || '').toLowerCase().includes(filter)
-  );
+    ) {
+      visible.push({ ev, origIdx: idx });
+    }
+  }
 
   eventFeedEl.innerHTML = '';
   if (visible.length === 0) {
@@ -154,9 +173,9 @@ function renderFeed() {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (let i = visible.length - 1; i >= 0; --i) {
-    const ev = visible[i];
-    const origIdx = state.events.indexOf(ev);
+    const { ev, origIdx } = visible[i];
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -199,7 +218,49 @@ function renderFeed() {
     });
 
     li.appendChild(btn);
-    eventFeedEl.appendChild(li);
+    frag.appendChild(li);
+  }
+  eventFeedEl.appendChild(frag);
+}
+
+function flushStudioRender() {
+  state.renderRaf = null;
+  if (state.lastSeq !== null) {
+    statSeqEl.textContent = String(state.lastSeq);
+  }
+  if (state.lastHlc !== null) {
+    statHlcEl.textContent = state.lastHlc;
+  }
+  if (state.dirtyAgents) {
+    state.dirtyAgents = false;
+    renderAgents();
+  }
+  if (state.dirtyTree) {
+    state.dirtyTree = false;
+    renderModuleTree();
+  }
+  if (state.dirtyFeed) {
+    state.dirtyFeed = false;
+    renderFeed();
+  }
+  if (state.dirtyPayload && state.selectedEventIdx >= 0 && state.selectedEventIdx < state.events.length) {
+    state.dirtyPayload = false;
+    payloadPreEl.textContent = JSON.stringify(state.events[state.selectedEventIdx], null, 2);
+  }
+  updateTelemetry();
+  if (state.lastAnnounce) {
+    announce(state.lastAnnounce);
+    state.lastAnnounce = '';
+  }
+}
+
+function scheduleStudioRender() {
+  if (typeof setTimeout !== 'function') {
+    flushStudioRender();
+    return;
+  }
+  if (state.renderRaf === null) {
+    state.renderRaf = setTimeout(flushStudioRender, 16);
   }
 }
 
@@ -209,11 +270,12 @@ function handleIncomingCdc(ev) {
     state.events.shift();
   }
   state.selectedEventIdx = state.events.length - 1;
-  payloadPreEl.textContent = JSON.stringify(ev, null, 2);
+  state.dirtyFeed = true;
+  state.dirtyPayload = true;
 
-  if (ev.seq !== undefined) statSeqEl.textContent = String(ev.seq);
+  if (ev.seq !== undefined) state.lastSeq = ev.seq;
   if (ev.hlc?.wall !== undefined) {
-    statHlcEl.textContent = `${ev.hlc.wall}:${ev.hlc.logical ?? 0}@n${ev.hlc.node ?? 0}`;
+    state.lastHlc = `${ev.hlc.wall}:${ev.hlc.logical ?? 0}@n${ev.hlc.node ?? 0}`;
   }
 
   const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
@@ -230,7 +292,7 @@ function handleIncomingCdc(ev) {
       status: p.status === 'verified' ? 'verified' : 'proving',
       task: String(p.summary || p.subtitle || p.title || (p.workspace ? `Workspace ${p.workspace}` : ev.topic)),
     });
-    renderAgents();
+    state.dirtyAgents = true;
   }
 
   // Clear offline static sample automatically when live CDC topology starts streaming
@@ -248,13 +310,11 @@ function handleIncomingCdc(ev) {
   if (res.action === 'resetSession') {
     state.showingSample = false;
   }
-  renderModuleTree();
-  renderFeed();
-  updateTelemetry();
-
   if (res.changed) {
-    announce(`Applied ${ev.op} (${res.action}) on ${res.touchedNodeId ?? res.touchedEdgeId ?? 'graph'}`);
+    state.dirtyTree = true;
+    state.lastAnnounce = `Applied ${ev.op} (${res.action}) on ${res.touchedNodeId ?? res.touchedEdgeId ?? 'graph'}`;
   }
+  scheduleStudioRender();
 }
 
 const cdcClient = new PrismaCdcClient({
@@ -279,6 +339,13 @@ function stopSimulation() {
   if (state.simTimer) {
     clearInterval(state.simTimer);
     state.simTimer = null;
+  }
+  if (state.renderRaf !== null) {
+    clearTimeout(state.renderRaf);
+    flushStudioRender();
+  }
+  if (typeof canvas.flushCdcRender === 'function') {
+    canvas.flushCdcRender();
   }
   simulateBtn.textContent = 'Simulate swarm';
 }
