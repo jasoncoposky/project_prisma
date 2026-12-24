@@ -67,39 +67,132 @@ export const BUILTIN_LENSES = {
       { depth: 2, label: 'Verified CFG + DFG Blocks', vplStyle: 'blockly-ast' },
     ],
     nodeKinds: {
-      module: { label: 'Telos Module', color: '#6366f1', icon: '⬡', canCreate: true },
-      function: { label: 'Verified Function', color: '#10b981', icon: 'ƒ', canCreate: true },
-      generic_fn: { label: 'Generic Template <T>', color: '#ec4899', icon: '⟨T⟩', canCreate: true },
-      struct: { label: 'Struct Type', color: '#06b6d4', icon: '◇', canCreate: true },
-      enum: { label: 'Enum Type', color: '#a855f7', icon: '◈', canCreate: true },
-      contract: { label: 'Z3 Contract', color: '#f59e0b', icon: '⊢', canCreate: true },
-      cfg_block: { label: 'CFG Basic Block', color: '#38bdf8', icon: '▤', canCreate: true },
+      module: { label: 'Telos Module', color: '#6366f1', icon: '⬡', canCreate: true, level: 0 },
+      function: { label: 'Verified Function', color: '#10b981', icon: 'ƒ', canCreate: true, level: 1 },
+      struct: { label: 'Struct Type', color: '#06b6d4', icon: '◇', canCreate: true, level: 1 },
+      enum: { label: 'Enum Type', color: '#a855f7', icon: '◈', canCreate: true, level: 1 },
+      extern: { label: 'Extern C Decl', color: '#f59e0b', icon: '⇇', canCreate: true, level: 1 },
+      generic_fn: { label: 'Generic Template <T>', color: '#ec4899', icon: '⟨T⟩', canCreate: false, level: 1 },
+      contract: { label: 'Z3 Contract', color: '#f59e0b', icon: '⊢', canCreate: false, level: 1 },
+      cfg_block: { label: 'CFG Basic Block', color: '#38bdf8', icon: '▤', canCreate: false, level: 2 },
       external_ref: { label: 'Cross-Module Ref', color: '#94a3b8', icon: '↗', canCreate: false },
       c_abi_boundary: { label: 'C-ABI Host Entry', color: '#f59e0b', icon: '⇇', canCreate: false },
     },
-    defaultNewNode: (parentId, level) => ({
-      kind: level === 0 ? 'module' : 'function',
-      title: level === 0 ? 'new_module' : 'fn:new_verified_op',
-      subtitle: level === 0 ? 'ir_version 6 · 0 VCs' : 'effects: pure',
-      status: 'PROVEN',
-      badges: level === 0 ? ['ir_v6', 'Z3: PROVEN'] : ['pure', 'export_c'],
-      inputs: [{ id: 'in', label: 'imports', dataType: 'TelosIR' }],
-      outputs: [{ id: 'out', label: 'exports', dataType: 'C-ABI' }],
-      props:
-        level === 0
-          ? { irVersion: 6, vcCount: 12, pathComplete: '100%' }
-          : { effects: 'pure', requires: 'x >= 0', ensures: 'result >= 0', exportC: true },
-      blocks:
-        level >= 1
-          ? [
-              { id: 'cfg1', op: 'REQUIRES', color: '#f59e0b', args: ['x >= 0'] },
-              { id: 'cfg2', op: 'LET_EXPR', color: '#38bdf8', args: ['res: i64', 'x'] },
-              { id: 'cfg3', op: 'ENSURES', color: '#10b981', args: ['result >= 0'] },
-            ]
-          : [],
-      parentId,
-      level,
-    }),
+    createNodeForKind: (kind, parentId, level) => {
+      if (kind === 'module' || (level === 0 && !kind)) {
+        return {
+          kind: 'module',
+          title: 'new_module',
+          subtitle: 'ir_version 10 · 0 fns',
+          status: 'DRAFT',
+          badges: ['ir_v10'],
+          inputs: [{ id: 'in', label: 'imports', dataType: 'TelosIR' }],
+          outputs: [{ id: 'out', label: 'exports', dataType: 'TelosIR' }],
+          props: { irVersion: 10, format: 'sexpr', imports: [] },
+          blocks: [],
+          parentId: null,
+          level: 0,
+        };
+      }
+      if (kind === 'struct') {
+        return {
+          kind: 'struct',
+          title: 'NewStruct',
+          subtitle: 'struct · 1 field',
+          status: 'DRAFT',
+          badges: ['public', 'struct'],
+          inputs: [{ id: 'in', label: 'type_in', dataType: 'Type' }],
+          outputs: [{ id: 'out', label: 'type_out', dataType: 'Struct' }],
+          props: {
+            visibility: 'public',
+            fields: [{ name: 'value', type: 'i64' }],
+          },
+          blocks: [],
+          parentId,
+          level: 1,
+        };
+      }
+      if (kind === 'enum') {
+        return {
+          kind: 'enum',
+          title: 'NewEnum',
+          subtitle: 'enum · 2 variants',
+          status: 'DRAFT',
+          badges: ['public', 'enum'],
+          inputs: [{ id: 'in', label: 'type_in', dataType: 'Type' }],
+          outputs: [{ id: 'out', label: 'type_out', dataType: 'Enum' }],
+          props: {
+            visibility: 'public',
+            variants: [
+              { name: 'None', payload: '' },
+              { name: 'Some', payload: 'i64' },
+            ],
+          },
+          blocks: [],
+          parentId,
+          level: 1,
+        };
+      }
+      if (kind === 'extern') {
+        return {
+          kind: 'extern',
+          title: 'c_extern_fn',
+          subtitle: 'extern C · ffi',
+          status: 'FFI',
+          badges: ['extern', 'ffi'],
+          inputs: [{ id: 'in', label: 'args', dataType: 'i64' }],
+          outputs: [{ id: 'out', label: 'ret', dataType: 'i64' }],
+          props: {
+            symbolId: 'ext:c_extern_fn',
+            params: [{ name: 'x', type: 'i64' }],
+            retType: 'i64',
+            effects: ['ffi'],
+          },
+          blocks: [],
+          parentId,
+          level: 1,
+        };
+      }
+      // Default: Verified Function
+      return {
+        kind: 'function',
+        title: 'new_fn',
+        subtitle: '(x: i64) -> i64 · pure',
+        status: 'DRAFT',
+        badges: ['public', 'pure'],
+        inputs: [{ id: 'in', label: 'callers', dataType: 'Call' }],
+        outputs: [{ id: 'out', label: 'callees', dataType: 'Call' }],
+        props: {
+          symbolId: 'fn:new_fn',
+          visibility: 'public',
+          exportC: false,
+          params: [{ name: 'x', type: 'i64' }],
+          retType: 'i64',
+          effects: [],
+          requires: [],
+          ensures: [],
+          decreases: '',
+        },
+        blocks: [
+          {
+            id: `blk_${Date.now().toString(36)}_ret`,
+            op: 'RETURN',
+            color: '#10b981',
+            args: ['(var x)'],
+            fields: { value: '(var x)' },
+            slots: null,
+          },
+        ],
+        parentId,
+        level: 1,
+      };
+    },
+    defaultNewNode: (parentId, level) =>
+      BUILTIN_LENSES['telos-workspace'].createNodeForKind(
+        level === 0 ? 'module' : 'function',
+        parentId,
+        level
+      ),
     inspectorFields: [
       { key: 'signature', label: 'Signature', type: 'text' },
       { key: 'irVersion', label: 'IR Version', type: 'number' },
@@ -207,7 +300,18 @@ export function registerLens(lens) {
 }
 
 export function getLens(id) {
-  return customLenses.get(id) ?? BUILTIN_LENSES[id] ?? BUILTIN_LENSES['lithos-pep'];
+  const lens = customLenses.get(id) ?? BUILTIN_LENSES[id] ?? BUILTIN_LENSES['lithos-pep'];
+  if (typeof lens.createNodeForKind !== 'function') {
+    lens.createNodeForKind = (kind, parentId, level) => {
+      const base = lens.defaultNewNode(parentId, level);
+      if (kind && lens.nodeKinds?.[kind]) {
+        base.kind = kind;
+        base.title = `New ${lens.nodeKinds[kind].label}`;
+      }
+      return base;
+    };
+  }
+  return lens;
 }
 
 export function listLenses() {
