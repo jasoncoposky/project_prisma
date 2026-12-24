@@ -378,10 +378,13 @@ export function renderBlocklyEditorHtml({
   const enss = Array.isArray(p.ensures) ? p.ensures : [];
   const dec = p.decreases || '';
 
+  const isTelos = lens?.id === 'telos-workspace';
   const ribbonChips = [
     ...(effects.length > 0
       ? effects.map((e) => `<span class="ribbon-chip chip-eff">${esc(e)}</span>`)
-      : ['<span class="ribbon-chip chip-pure">pure</span>']),
+      : isTelos
+        ? ['<span class="ribbon-chip chip-pure">pure</span>']
+        : []),
     ...reqs.map((r) => `<span class="ribbon-chip chip-req">requires ${esc(r)}</span>`),
     ...enss.map((e) => `<span class="ribbon-chip chip-ens">ensures ${esc(e)}</span>`),
     ...(dec ? [`<span class="ribbon-chip chip-dec">decreases ${esc(dec)}</span>`] : []),

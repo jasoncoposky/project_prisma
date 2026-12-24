@@ -1,22 +1,60 @@
 import {
   listLenses,
+  getLens,
   SAMPLE_DATASETS,
   PrismaCdcClient,
   createSwarmReplayEvents,
+  WorkspaceSession,
+  BLOCK_PALETTE,
+  renderInspectorHtml,
+  wireInspectorEvents,
 } from '../index.js';
 
 const canvas = document.getElementById('studioCanvas');
 const lensSelect = document.getElementById('lensSelect');
+const workspaceNameBadge = document.getElementById('workspaceNameBadge');
+const workspaceModeTag = document.getElementById('workspaceModeTag');
+const dirtyBadge = document.getElementById('dirtyBadge');
+const newWsBtn = document.getElementById('newWsBtn');
+const openWsBtn = document.getElementById('openWsBtn');
+const saveWsBtn = document.getElementById('saveWsBtn');
+const verifyWsBtn = document.getElementById('verifyWsBtn');
+const closeWsBtn = document.getElementById('closeWsBtn');
+
+const cdcPopoverBtn = document.getElementById('cdcPopoverBtn');
+const cdcPopover = document.getElementById('cdcPopover');
 const sseUrlInput = document.getElementById('sseUrlInput');
 const connectBtn = document.getElementById('connectBtn');
 const pauseBtn = document.getElementById('pauseBtn');
 const simulateBtn = document.getElementById('simulateBtn');
 const loadSampleBtn = document.getElementById('loadSampleBtn');
-const workspaceRailTitleEl = document.getElementById('workspaceRailTitle');
-const connectionPill = document.getElementById('connectionPill');
 const connectionText = document.getElementById('connectionText');
+
+const paletteTitleEl = document.getElementById('paletteTitle');
+const paletteLevelBadge = document.getElementById('paletteLevelBadge');
+const paletteContainer = document.getElementById('paletteContainer');
+const workspaceRailTitleEl = document.getElementById('workspaceRailTitle');
 const moduleListEl = document.getElementById('moduleList');
 const moduleCountEl = document.getElementById('moduleCount');
+
+const welcomeOverlay = document.getElementById('welcomeOverlay');
+const welcomeNewBtn = document.getElementById('welcomeNewBtn');
+const welcomeOpenLocalBtn = document.getElementById('welcomeOpenLocalBtn');
+const welcomeOpenFileBtn = document.getElementById('welcomeOpenFileBtn');
+const welcomeSampleBtn = document.getElementById('welcomeSampleBtn');
+const welcomeDiscoveredWrap = document.getElementById('welcomeDiscoveredWrap');
+const welcomeDiscoveredList = document.getElementById('welcomeDiscoveredList');
+
+const tabInspectorBtn = document.getElementById('tabInspectorBtn');
+const tabLiveBtn = document.getElementById('tabLiveBtn');
+const liveBadgeCount = document.getElementById('liveBadgeCount');
+const panelInspector = document.getElementById('panelInspector');
+const panelLive = document.getElementById('panelLive');
+const studioInspectorHost = document.getElementById('studioInspectorHost');
+
+const diagCountEl = document.getElementById('diagCount');
+const diagSummaryEl = document.getElementById('diagSummary');
+const diagListEl = document.getElementById('diagList');
 const agentListEl = document.getElementById('agentList');
 const agentCountEl = document.getElementById('agentCount');
 const topicFilterInput = document.getElementById('topicFilterInput');
@@ -24,14 +62,46 @@ const clearFeedBtn = document.getElementById('clearFeedBtn');
 const eventFeedEl = document.getElementById('eventFeed');
 const eventCountEl = document.getElementById('eventCount');
 const payloadPreEl = document.getElementById('payloadPre');
+
 const liveStatusEl = document.getElementById('liveStatus');
+const statBridgeEl = document.getElementById('statBridge');
 const statSeqEl = document.getElementById('statSeq');
 const statHlcEl = document.getElementById('statHlc');
 const statNodesEl = document.getElementById('statNodes');
 const statEdgesEl = document.getElementById('statEdges');
 
+// Dialogs
+const newWsDialog = document.getElementById('newWsDialog');
+const newWsForm = document.getElementById('newWsForm');
+const newWsNameInput = document.getElementById('newWsNameInput');
+const newWsDirField = document.getElementById('newWsDirField');
+const newWsDirInput = document.getElementById('newWsDirInput');
+const newWsStarterField = document.getElementById('newWsStarterField');
+const newWsStarterInput = document.getElementById('newWsStarterInput');
+const newWsLensSelect = document.getElementById('newWsLensSelect');
+const newWsError = document.getElementById('newWsError');
+const newWsCancelBtn = document.getElementById('newWsCancelBtn');
+
+const openWsDialog = document.getElementById('openWsDialog');
+const openWsBridgeSection = document.getElementById('openWsBridgeSection');
+const discoverList = document.getElementById('discoverList');
+const openWsPathInput = document.getElementById('openWsPathInput');
+const openWsPathBtn = document.getElementById('openWsPathBtn');
+const openWsJsonFileBtn = document.getElementById('openWsJsonFileBtn');
+const openWsError = document.getElementById('openWsError');
+const openWsCancelBtn = document.getElementById('openWsCancelBtn');
+
+const dirtyDialog = document.getElementById('dirtyDialog');
+const dirtyCancelBtn = document.getElementById('dirtyCancelBtn');
+const dirtyDiscardBtn = document.getElementById('dirtyDiscardBtn');
+const dirtySaveBtn = document.getElementById('dirtySaveBtn');
+
+const session = new WorkspaceSession({ apiBase: '' });
+
 const state = {
   events: [],
+  diagnostics: [],
+  discovered: [],
   selectedEventIdx: -1,
   topicFilter: '',
   paused: false,
@@ -46,6 +116,8 @@ const state = {
   lastSeq: null,
   lastHlc: null,
   lastAnnounce: '',
+  pendingDrill: null,
+  activeRightTab: 'inspector',
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -54,12 +126,48 @@ const state = {
 };
 
 function announce(msg) {
-  // Stable empty live region updated in place for screen-reader reliability
   liveStatusEl.textContent = msg;
 }
 
+function setRightTab(tab) {
+  state.activeRightTab = tab === 'live' ? 'live' : 'inspector';
+  const isInsp = state.activeRightTab === 'inspector';
+  tabInspectorBtn.classList.toggle('active', isInsp);
+  tabInspectorBtn.setAttribute('aria-selected', String(isInsp));
+  tabLiveBtn.classList.toggle('active', !isInsp);
+  tabLiveBtn.setAttribute('aria-selected', String(!isInsp));
+  panelInspector.hidden = !isInsp;
+  panelLive.hidden = isInsp;
+}
+
+function updateWorkspaceChrome() {
+  const open = session.isOpen();
+  welcomeOverlay.hidden = open;
+
+  const modeLabels = {
+    none: 'Closed',
+    'bridge-telos': 'Local Telos',
+    'browser-json': 'Browser JSON',
+    sample: 'Sample',
+    'live-cdc': 'Live CDC',
+  };
+
+  workspaceNameBadge.textContent = open ? (session.name || canvas.graph.title || 'Workspace') : 'No workspace';
+  workspaceModeTag.textContent = modeLabels[session.mode] || 'Standalone';
+  const dirty = session.isDirty(canvas.graph);
+  dirtyBadge.hidden = !dirty;
+
+  saveWsBtn.disabled = !open;
+  closeWsBtn.disabled = !open;
+  verifyWsBtn.disabled = !(session.mode === 'bridge-telos' && session.bridgeAvailable);
+
+  if (workspaceRailTitleEl) {
+    workspaceRailTitleEl.textContent = open ? `Outline · ${canvas.graph.title}` : 'Workspace outline';
+  }
+}
+
 function setConnectionUI(mode, label) {
-  connectionPill.dataset.state = mode;
+  cdcPopoverBtn.dataset.state = mode;
   connectionText.textContent = label;
   const isConnected = mode === 'connected' || mode === 'connecting' || mode === 'reconnecting' || mode === 'paused';
   connectBtn.textContent = isConnected ? 'Disconnect' : 'Connect stream';
@@ -76,47 +184,119 @@ function updateTelemetry() {
   }
   moduleCountEl.textContent = String(rootCount);
   eventCountEl.textContent = String(state.events.length);
+
+  const errCount = state.diagnostics.length;
+  liveBadgeCount.textContent = errCount > 0 ? `${errCount}!` : String(state.events.length);
+  liveBadgeCount.classList.toggle('has-errors', errCount > 0);
+  updateWorkspaceChrome();
 }
 
-function renderAgents() {
-  agentListEl.innerHTML = '';
-  agentCountEl.textContent = String(state.agents.size);
-  for (const agent of state.agents.values()) {
-    const li = document.createElement('li');
-    li.className = 'agent-row';
-    li.dataset.active = agent.status !== 'idle' ? 'true' : 'false';
+// ---- Left Rail: Context-Sensitive Draggable Palette ----
+function renderPalette() {
+  const g = canvas.graph;
+  const lens = getLens(g.lens);
+  const lvl = g.getScopeLevel(canvas.scopeId);
+  const scopeNode = canvas.scopeId ? g.getNode(canvas.scopeId) : null;
+  const isBlockly = Boolean(
+    scopeNode &&
+      !g.hasChildren(scopeNode.id) &&
+      (scopeNode.blocks?.length > 0 || lvl >= 2 || ['function', 'rule', 'handler'].includes(scopeNode.kind))
+  );
 
-    const meta = document.createElement('div');
-    meta.className = 'agent-meta';
+  paletteLevelBadge.textContent = isBlockly ? 'L2 AST' : `L${lvl}`;
+  paletteTitleEl.textContent = isBlockly ? 'Blockly Palette' : lvl === 0 ? 'Workspace Palette' : 'Module Palette';
+  paletteContainer.innerHTML = '';
 
-    const name = document.createElement('span');
-    name.className = 'agent-name';
-    name.textContent = agent.role;
-
-    const task = document.createElement('span');
-    task.className = 'agent-task';
-    task.textContent = agent.task;
-
-    meta.append(name, task);
-
-    const tag = document.createElement('span');
-    tag.className = 'status-tag';
-    tag.dataset.tone = agent.status;
-    tag.textContent = agent.status;
-
-    li.append(meta, tag);
-    agentListEl.appendChild(li);
+  if (isBlockly) {
+    for (const grp of BLOCK_PALETTE) {
+      const heading = document.createElement('div');
+      heading.className = 'palette-group-title';
+      heading.textContent = grp.group;
+      const grid = document.createElement('div');
+      grid.className = 'palette-grid';
+      for (const item of grp.items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'palette-card';
+        btn.draggable = true;
+        btn.style.setProperty('--pal-c', item.color);
+        btn.innerHTML = `
+          <span class="palette-icon">+</span>
+          <span class="palette-meta">
+            <span class="palette-label">${item.op} · ${item.label}</span>
+            <span class="palette-desc">${item.desc}</span>
+          </span>
+        `;
+        btn.addEventListener('dragstart', (e) => {
+          e.dataTransfer?.setData('application/x-prisma-block-op', item.op);
+          e.dataTransfer?.setData('text/plain', item.op);
+        });
+        btn.addEventListener('click', () => {
+          canvas.addBlockOfKind(item.op);
+          announce(`Added ${item.op} block`);
+        });
+        grid.appendChild(btn);
+      }
+      paletteContainer.append(heading, grid);
+    }
+    return;
   }
+
+  const kinds = [];
+  for (const [kind, meta] of Object.entries(lens.nodeKinds || {})) {
+    if (!meta.canCreate) continue;
+    if (meta.level !== undefined && meta.level !== lvl) continue;
+    kinds.push({ kind, ...meta });
+  }
+  if (kinds.length === 0) {
+    for (const [kind, meta] of Object.entries(lens.nodeKinds || {})) {
+      if (meta.canCreate) kinds.push({ kind, ...meta });
+    }
+  }
+
+  const grid = document.createElement('div');
+  grid.className = 'palette-grid';
+  for (const item of kinds) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'palette-card';
+    btn.draggable = true;
+    btn.style.setProperty('--pal-c', item.color);
+    btn.innerHTML = `
+      <span class="palette-icon">${item.icon || '+'}</span>
+      <span class="palette-meta">
+        <span class="palette-label">${item.label}</span>
+        <span class="palette-desc">Drag onto canvas or click to add</span>
+      </span>
+    `;
+    btn.addEventListener('dragstart', (e) => {
+      e.dataTransfer?.setData('application/x-prisma-node-kind', item.kind);
+      e.dataTransfer?.setData('text/plain', item.kind);
+    });
+    btn.addEventListener('click', () => {
+      if (!session.isOpen()) {
+        session.createStandaloneWorkspace({ name: 'Untitled Workspace', lens: lensSelect.value });
+        updateWorkspaceChrome();
+      }
+      const created = canvas.addNodeOfKind(item.kind);
+      if (created) announce(`Created ${item.label}: ${created.title}`);
+    });
+    grid.appendChild(btn);
+  }
+  paletteContainer.appendChild(grid);
 }
 
+// ---- Left Rail: Hierarchical Workspace Outline ----
 function renderModuleTree() {
-  const rootNodes = [];
-  for (const n of canvas.graph.nodes.values()) {
-    if (n.parentId === null) rootNodes.push(n);
-  }
+  const g = canvas.graph;
+  const lens = getLens(g.lens);
+  const rootNodes = g.getChildren(null);
   moduleListEl.innerHTML = '';
+
   for (const node of rootNodes) {
     const li = document.createElement('li');
+    li.className = 'outline-group';
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'module-btn';
@@ -126,7 +306,8 @@ function renderModuleTree() {
     title.className = 'module-btn-title';
     title.textContent = node.title;
 
-    const tone = node.status === 'verified' ? 'verified' : node.status === 'proving' ? 'proving' : 'idle';
+    const stLow = String(node.status || '').toLowerCase();
+    const tone = stLow === 'verified' || stLow === 'proven' ? 'verified' : stLow === 'proving' ? 'proving' : stLow === 'error' ? 'error' : 'idle';
     const badge = document.createElement('span');
     badge.className = 'status-tag';
     badge.dataset.tone = tone;
@@ -135,16 +316,149 @@ function renderModuleTree() {
     btn.append(title, badge);
     btn.addEventListener('click', () => {
       if (canvas.drillInto(node.id)) {
-        announce(`Focused scope ${node.title}`);
+        announce(`Opened ${node.title}`);
       } else {
         canvas.highlightNode(node.id, 1400);
-        announce(`Highlighted ${node.title}`);
       }
       renderModuleTree();
+      renderPalette();
+      renderStudioInspector();
     });
-
     li.appendChild(btn);
+
+    const children = g.getChildren(node.id);
+    if (children.length > 0) {
+      const subUl = document.createElement('ul');
+      subUl.className = 'outline-children';
+      for (const child of children) {
+        const subLi = document.createElement('li');
+        const subBtn = document.createElement('button');
+        subBtn.type = 'button';
+        subBtn.className = 'outline-child-btn';
+        subBtn.setAttribute('aria-current', canvas.scopeId === child.id || canvas.selectedNodeIds.has(child.id) ? 'true' : 'false');
+        const kMeta = lens.nodeKinds?.[child.kind] || { color: '#94a3b8' };
+        subBtn.innerHTML = `
+          <span class="outline-child-label">
+            <span class="outline-kind-dot" style="background:${kMeta.color}"></span>
+            <span>${child.title}</span>
+          </span>
+          <span>${child.kind === 'function' ? 'ƒ' : child.kind === 'struct' ? '◇' : child.kind === 'enum' ? '◈' : ''}</span>
+        `;
+        subBtn.addEventListener('click', () => {
+          if (g.canDrillInto(child.id)) {
+            canvas.drillInto(child.id);
+          } else {
+            canvas.drillInto(node.id);
+            canvas.highlightNode(child.id, 1400);
+          }
+          renderModuleTree();
+          renderPalette();
+          renderStudioInspector();
+        });
+        subLi.appendChild(subBtn);
+        subUl.appendChild(subLi);
+      }
+      li.appendChild(subUl);
+    }
+
     moduleListEl.appendChild(li);
+  }
+}
+
+// ---- Right Rail Tab 1: Live Interactive Inspector ----
+function renderStudioInspector() {
+  const g = canvas.graph;
+  const lens = getLens(g.lens);
+  studioInspectorHost.innerHTML = renderInspectorHtml({
+    graph: g,
+    lens,
+    scopeId: canvas.scopeId,
+    selectedNodeIds: canvas.selectedNodeIds,
+    selectedEdgeId: canvas.selectedEdgeId,
+    selectedBlockId: canvas.selectedBlockId,
+    diagnostics: state.diagnostics,
+  });
+  wireInspectorEvents(studioInspectorHost, {
+    graph: g,
+    lens,
+    scopeId: canvas.scopeId,
+    selectedNodeIds: canvas.selectedNodeIds,
+    selectedEdgeId: canvas.selectedEdgeId,
+    selectedBlockId: canvas.selectedBlockId,
+    onMutate: (reason) => {
+      canvas._render();
+      renderModuleTree();
+      renderStudioInspector();
+      updateTelemetry();
+      announce(`Updated (${reason})`);
+    },
+    onDrill: (nid) => {
+      canvas.drillInto(nid);
+      renderModuleTree();
+      renderPalette();
+      renderStudioInspector();
+    },
+    onDuplicateSelection: () => canvas.duplicateSelection(),
+    onDeleteSelection: () => canvas.deleteSelection(),
+  });
+}
+
+// ---- Right Rail Tab 2: Diagnostics, Agents & CDC Feed ----
+function renderDiagnostics(summaryText = null, summaryTone = '') {
+  diagCountEl.textContent = String(state.diagnostics.length);
+  if (summaryText !== null) {
+    diagSummaryEl.textContent = summaryText;
+    diagSummaryEl.className = `diag-summary${summaryTone ? ` ${summaryTone}` : ''}`;
+  }
+  diagListEl.innerHTML = '';
+  for (const d of state.diagnostics) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'diag-item';
+    btn.textContent = `[${d.module || 'ws'}] ${d.code || 'Error'} @ ${d.json_path || '$'}: ${d.message || ''}`;
+    btn.addEventListener('click', () => {
+      const modNode = canvas.graph.getChildren(null).find((n) => n.title === d.module);
+      if (modNode) {
+        const fnMatch = String(d.json_path || '').match(/^\$\.functions\[(\d+)\]/);
+        const fns = canvas.graph.getChildren(modNode.id).filter((n) => n.kind === 'function');
+        if (fnMatch && fns[Number(fnMatch[1])]) {
+          canvas.drillInto(fns[Number(fnMatch[1])].id);
+        } else {
+          canvas.drillInto(modNode.id);
+        }
+        renderModuleTree();
+        renderPalette();
+        renderStudioInspector();
+      }
+    });
+    li.appendChild(btn);
+    diagListEl.appendChild(li);
+  }
+}
+
+function renderAgents() {
+  agentListEl.innerHTML = '';
+  agentCountEl.textContent = String(state.agents.size);
+  for (const agent of state.agents.values()) {
+    const li = document.createElement('li');
+    li.className = 'agent-row';
+    li.dataset.active = agent.status !== 'idle' ? 'true' : 'false';
+    const meta = document.createElement('div');
+    meta.className = 'agent-meta';
+    const name = document.createElement('span');
+    name.className = 'agent-name';
+    name.textContent = agent.role;
+    const task = document.createElement('span');
+    task.className = 'agent-task';
+    task.textContent = agent.task;
+    meta.append(name, task);
+    const tag = document.createElement('span');
+    tag.className = 'status-tag';
+    tag.dataset.tone = agent.status;
+    tag.textContent = agent.status;
+    li.append(meta, tag);
+    agentListEl.appendChild(li);
   }
 }
 
@@ -161,14 +475,13 @@ function renderFeed() {
       visible.push({ ev, origIdx: idx });
     }
   }
-
   eventFeedEl.innerHTML = '';
   if (visible.length === 0) {
     const empty = document.createElement('li');
     empty.className = 'empty-state';
     empty.textContent = filter
       ? 'No events match this topic filter.'
-      : 'Connect to a MorpheKVG CDC relay or run the agent replay to stream live graph deltas.';
+      : 'Connect to MorpheKVG CDC relay or run Simulate swarm inside the Live CDC menu.';
     eventFeedEl.appendChild(empty);
     return;
   }
@@ -184,16 +497,13 @@ function renderFeed() {
 
     const top = document.createElement('div');
     top.className = 'event-item-top';
-
     const opSpan = document.createElement('span');
     opSpan.className = 'event-op';
     opSpan.dataset.op = ev.op || 'event';
     opSpan.textContent = ev.op || 'event';
-
     const seqSpan = document.createElement('span');
     seqSpan.className = 'event-seq';
     seqSpan.textContent = `#${ev.seq ?? ev.relay_id ?? 0}`;
-
     top.append(opSpan, seqSpan);
 
     const topicDiv = document.createElement('div');
@@ -211,38 +521,240 @@ function renderFeed() {
       state.selectedEventIdx = origIdx;
       payloadPreEl.textContent = JSON.stringify(ev, null, 2);
       const targetNode = p.id || p.nodeId || ev.node_hex;
-      if (targetNode) {
-        canvas.highlightNode(String(targetNode), 1600);
-      }
+      if (targetNode) canvas.highlightNode(String(targetNode), 1600);
       renderFeed();
     });
-
     li.appendChild(btn);
     frag.appendChild(li);
   }
   eventFeedEl.appendChild(frag);
 }
 
+// ---- Workspace Lifecycle Actions (New / Open / Save / Verify / Close) ----
+async function confirmIfDirty(actionLabel = 'continue') {
+  if (!session.isDirty(canvas.graph)) return true;
+  document.getElementById('dirtyDialogCopy').textContent =
+    `You have unsaved changes in "${session.name || canvas.graph.title}". Save before you ${actionLabel}?`;
+  dirtyDialog.showModal();
+  return new Promise((resolve) => {
+    const cleanup = () => {
+      dirtyCancelBtn.onclick = null;
+      dirtyDiscardBtn.onclick = null;
+      dirtySaveBtn.onclick = null;
+    };
+    dirtyCancelBtn.onclick = () => {
+      cleanup();
+      dirtyDialog.close();
+      resolve(false);
+    };
+    dirtyDiscardBtn.onclick = () => {
+      cleanup();
+      dirtyDialog.close();
+      resolve(true);
+    };
+    dirtySaveBtn.onclick = async () => {
+      cleanup();
+      dirtyDialog.close();
+      const ok = await handleSaveWorkspace();
+      resolve(ok);
+    };
+  });
+}
+
+function applyLoadedGraph(graph) {
+  state.diagnostics = [];
+  canvas.setDiagnostics([]);
+  canvas.setGraph(graph);
+  lensSelect.value = canvas.lens;
+  renderPalette();
+  renderModuleTree();
+  renderStudioInspector();
+  renderDiagnostics('Workspace loaded. Click Verify Z3 to prove contracts & bounds.', '');
+  updateTelemetry();
+}
+
+async function openLocalDir(dir) {
+  try {
+    const { graph } = await session.openLocalWorkspace(dir);
+    state.showingSample = false;
+    applyLoadedGraph(graph);
+    announce(`Opened local Telos workspace: ${graph.title}`);
+    return true;
+  } catch (err) {
+    announce(`Open failed: ${err.message}`);
+    throw err;
+  }
+}
+
+async function handleSaveWorkspace() {
+  if (!session.isOpen()) return false;
+  announce('Saving workspace…');
+  try {
+    const res = await session.saveWorkspace(canvas.graph);
+    if (!res.ok) {
+      state.diagnostics = res.diagnostics || [{ code: 'SaveError', json_path: '$', message: res.error }];
+      canvas.setDiagnostics(state.diagnostics);
+      renderDiagnostics(`Save rejected (disk untouched): ${res.error}`, 'err');
+      setRightTab('live');
+      updateTelemetry();
+      announce(`Save failed: ${res.error}`);
+      return false;
+    }
+    state.diagnostics = [];
+    canvas.setDiagnostics([]);
+    renderDiagnostics(`Saved ${(res.savedFiles || []).join(', ')}`, 'ok');
+    updateTelemetry();
+    announce(`Saved workspace (${(res.savedFiles || []).length} file(s))`);
+    return true;
+  } catch (err) {
+    announce(`Save cancelled or failed: ${err.message}`);
+    return false;
+  }
+}
+
+async function handleVerifyWorkspace() {
+  if (session.mode !== 'bridge-telos') {
+    announce('Open a local Telos workspace via Studio Bridge to run Z3 verification.');
+    return;
+  }
+  if (session.isDirty(canvas.graph)) {
+    const saved = await handleSaveWorkspace();
+    if (!saved) return;
+  }
+  announce('Running Z3 verification (`telos ws verify`)…');
+  verifyWsBtn.disabled = true;
+  try {
+    const res = await session.verifyWorkspace();
+    state.diagnostics = res.diagnostics || [];
+    canvas.setDiagnostics(state.diagnostics);
+
+    // Update module & function status badges
+    const errMods = new Set(state.diagnostics.map((d) => d.module).filter(Boolean));
+    for (const mod of canvas.graph.getChildren(null)) {
+      const modOk = res.ok || !errMods.has(mod.title);
+      canvas.graph.updateNode(mod.id, { status: modOk ? 'VERIFIED' : 'ERROR' }, { recordHistory: false });
+      for (const ch of canvas.graph.getChildren(mod.id)) {
+        if (ch.kind === 'function') {
+          canvas.graph.updateNode(ch.id, { status: modOk ? 'VERIFIED' : 'ERROR' }, { recordHistory: false });
+        }
+      }
+    }
+    session.markSaved(canvas.graph);
+    canvas._render();
+    renderModuleTree();
+    renderStudioInspector();
+
+    const r = res.report || {};
+    if (res.ok) {
+      renderDiagnostics(
+        `Z3 PROVED — ${r.vc_checks_passed ?? 0} VCs passed, ${r.loops_proved ?? 0} loops, ${r.slice_bounds_proved ?? 0} bounds.`,
+        'ok'
+      );
+      announce(`Z3 verified workspace (${r.vc_checks_passed ?? 0} VCs passed)`);
+    } else {
+      renderDiagnostics(`Z3 found ${state.diagnostics.length} diagnostic(s). Click an item to jump.`, 'err');
+      setRightTab('live');
+      announce(`Z3 verification failed with ${state.diagnostics.length} diagnostic(s)`);
+    }
+    updateTelemetry();
+  } catch (err) {
+    renderDiagnostics(`Verify error: ${err.message}`, 'err');
+    announce(`Verify error: ${err.message}`);
+  } finally {
+    verifyWsBtn.disabled = !(session.mode === 'bridge-telos' && session.bridgeAvailable);
+  }
+}
+
+async function handleCloseWorkspace() {
+  if (!session.isOpen()) return;
+  if (!(await confirmIfDirty('close the workspace'))) return;
+  stopSimulation();
+  cdcClient.disconnect();
+  session.closeWorkspace();
+  state.showingSample = false;
+  state.diagnostics = [];
+  canvas.setDiagnostics([]);
+  canvas.setGraph({ lens: lensSelect.value, title: 'Closed', nodes: [], edges: [] });
+  renderPalette();
+  renderModuleTree();
+  renderStudioInspector();
+  renderDiagnostics('No workspace open.', '');
+  updateTelemetry();
+  announce('Workspace closed');
+}
+
+async function refreshDiscoveredWorkspaces() {
+  if (!session.bridgeAvailable) return;
+  try {
+    state.discovered = await session.discoverWorkspaces(3);
+    const populate = (ulEl, onPick) => {
+      ulEl.innerHTML = '';
+      if (state.discovered.length === 0) {
+        ulEl.innerHTML = `<li class="empty-state">No telos.workspace.json found under ${session.bridgeInfo?.rootDir || 'root'}.</li>`;
+        return;
+      }
+      for (const w of state.discovered) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'discover-item-btn';
+        btn.innerHTML = `
+          <span><strong>${w.name}</strong> <span class="discover-path">(${w.moduleCount} mod${w.moduleCount === 1 ? '' : 's'})</span></span>
+          <span class="discover-path">${w.relPath}</span>
+        `;
+        btn.addEventListener('click', () => onPick(w));
+        li.appendChild(btn);
+        ulEl.appendChild(li);
+      }
+    };
+    welcomeDiscoveredWrap.hidden = state.discovered.length === 0;
+    populate(welcomeDiscoveredList, async (w) => {
+      await openLocalDir(w.dir);
+    });
+    populate(discoverList, async (w) => {
+      openWsError.hidden = true;
+      try {
+        await openLocalDir(w.dir);
+        openWsDialog.close();
+      } catch (err) {
+        openWsError.textContent = err.message;
+        openWsError.hidden = false;
+      }
+    });
+  } catch {
+    // ignore discovery errors
+  }
+}
+
+function openNewWorkspaceDialog() {
+  newWsError.hidden = true;
+  newWsDirField.hidden = !session.bridgeAvailable;
+  newWsStarterField.hidden = !session.bridgeAvailable;
+  newWsLensSelect.value = lensSelect.value;
+  if (session.bridgeAvailable && !newWsDirInput.value) {
+    newWsDirInput.value = 'my_telos_app';
+  }
+  newWsDialog.showModal();
+  newWsNameInput.focus();
+}
+
+async function openOpenWorkspaceDialog() {
+  openWsError.hidden = true;
+  openWsBridgeSection.hidden = !session.bridgeAvailable;
+  if (session.bridgeAvailable) {
+    await refreshDiscoveredWorkspaces();
+  }
+  openWsDialog.showModal();
+}
+
+// ---- CDC Streaming & Batched Render ----
 function flushStudioRender() {
   state.renderRaf = null;
-  if (state.lastSeq !== null) {
-    statSeqEl.textContent = String(state.lastSeq);
-  }
-  if (state.lastHlc !== null) {
-    statHlcEl.textContent = state.lastHlc;
-  }
-  if (state.dirtyAgents) {
-    state.dirtyAgents = false;
-    renderAgents();
-  }
-  if (state.dirtyTree) {
-    state.dirtyTree = false;
-    renderModuleTree();
-  }
-  if (state.dirtyFeed) {
-    state.dirtyFeed = false;
-    renderFeed();
-  }
+  if (state.lastSeq !== null) statSeqEl.textContent = String(state.lastSeq);
+  if (state.lastHlc !== null) statHlcEl.textContent = state.lastHlc;
+  if (state.dirtyAgents) { state.dirtyAgents = false; renderAgents(); }
+  if (state.dirtyTree) { state.dirtyTree = false; renderModuleTree(); }
+  if (state.dirtyFeed) { state.dirtyFeed = false; renderFeed(); }
   if (state.dirtyPayload && state.selectedEventIdx >= 0 && state.selectedEventIdx < state.events.length) {
     state.dirtyPayload = false;
     payloadPreEl.textContent = JSON.stringify(state.events[state.selectedEventIdx], null, 2);
@@ -250,11 +762,11 @@ function flushStudioRender() {
   if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
     const target = state.pendingDrill;
     state.pendingDrill = null;
-    if (typeof canvas.flushCdcRender === 'function') {
-      canvas.flushCdcRender();
-    }
+    if (typeof canvas.flushCdcRender === 'function') canvas.flushCdcRender();
     canvas.drillInto(target);
     renderModuleTree();
+    renderPalette();
+    renderStudioInspector();
   }
   updateTelemetry();
   if (state.lastAnnounce) {
@@ -264,35 +776,25 @@ function flushStudioRender() {
 }
 
 function scheduleStudioRender() {
-  if (typeof setTimeout !== 'function') {
-    flushStudioRender();
-    return;
-  }
-  if (state.renderRaf === null) {
-    state.renderRaf = setTimeout(flushStudioRender, 16);
-  }
+  if (typeof setTimeout !== 'function') { flushStudioRender(); return; }
+  if (state.renderRaf === null) state.renderRaf = setTimeout(flushStudioRender, 16);
 }
 
 function handleIncomingCdc(ev) {
   state.events.push(ev);
-  if (state.events.length > 250) {
-    state.events.shift();
-  }
+  if (state.events.length > 250) state.events.shift();
   state.selectedEventIdx = state.events.length - 1;
   state.dirtyFeed = true;
   state.dirtyPayload = true;
-
   if (ev.seq !== undefined) state.lastSeq = ev.seq;
   if (ev.hlc?.wall !== undefined) {
     state.lastHlc = `${ev.hlc.wall}:${ev.hlc.logical ?? 0}@n${ev.hlc.node ?? 0}`;
   }
-
   const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
   if (p.workspace && (ev.key === 'telos:ws:session' || String(ev.topic || '').includes('telos:ws:session'))) {
     state.workspaceName = String(p.workspace);
-    if (workspaceRailTitleEl) {
-      workspaceRailTitleEl.textContent = `Workspace · ${state.workspaceName}`;
-    }
+    session.mode = 'live-cdc';
+    session.name = state.workspaceName;
   }
   if (p.agent) {
     const role = String(p.agent);
@@ -303,8 +805,6 @@ function handleIncomingCdc(ev) {
     });
     state.dirtyAgents = true;
   }
-
-  // Clear offline static sample automatically when live CDC topology starts streaming
   const isLiveStreamEvent = !state.simTimer;
   if (
     isLiveStreamEvent &&
@@ -313,11 +813,12 @@ function handleIncomingCdc(ev) {
   ) {
     canvas.setGraph({ lens: lensSelect.value, title: state.workspaceName || 'Live workspace', nodes: [], edges: [] });
     state.showingSample = false;
+    session.mode = 'live-cdc';
   }
-
   const res = canvas.applyCdcEvent(ev, { autoLayoutNew: true });
   if (res.action === 'resetSession') {
     state.showingSample = false;
+    session.mode = 'live-cdc';
   }
   if (res.changed) {
     state.dirtyTree = true;
@@ -353,15 +854,19 @@ function stopSimulation() {
     clearTimeout(state.renderRaf);
     flushStudioRender();
   }
-  if (typeof canvas.flushCdcRender === 'function') {
-    canvas.flushCdcRender();
-  }
+  if (typeof canvas.flushCdcRender === 'function') canvas.flushCdcRender();
   simulateBtn.textContent = 'Simulate swarm';
 }
 
 function startSimulation() {
   cdcClient.disconnect();
   stopSimulation();
+  if (!session.isOpen()) {
+    session.mode = 'sample';
+    session.name = 'Swarm Replay';
+    canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
+    updateWorkspaceChrome();
+  }
   const script = createSwarmReplayEvents();
   let cursor = 0;
   setConnectionUI('simulating', 'Swarm replay');
@@ -378,58 +883,138 @@ function startSimulation() {
     }
     handleIncomingCdc(script[cursor++]);
   };
-
   step();
   state.simTimer = setInterval(step, 550);
 }
 
-// Initialize lens selector
+// ---- Wire Controls & Dialog Events ----
 for (const lens of listLenses()) {
-  const opt = document.createElement('option');
-  opt.value = lens.id;
-  opt.textContent = lens.name;
-  lensSelect.appendChild(opt);
+  for (const sel of [lensSelect, newWsLensSelect]) {
+    const opt = document.createElement('option');
+    opt.value = lens.id;
+    opt.textContent = lens.name;
+    sel.appendChild(opt);
+  }
 }
 
-const urlParams = new URLSearchParams(window.location.search);
-const initialLens = urlParams.get('lens') || 'telos-workspace';
-const initialStream = urlParams.get('stream');
-const initialDrill = urlParams.get('drill');
-const autoSimulate = urlParams.get('simulate') === '1';
-if (initialDrill) {
-  state.pendingDrill = initialDrill;
-}
+tabInspectorBtn.addEventListener('click', () => setRightTab('inspector'));
+tabLiveBtn.addEventListener('click', () => setRightTab('live'));
 
-lensSelect.value = SAMPLE_DATASETS[initialLens] ? initialLens : 'telos-workspace';
-if (initialStream) {
-  sseUrlInput.value = initialStream;
-  // In live stream mode (?stream=...), start with a clean canvas so static sample modules never mix with live workspaces
-  canvas.setGraph({ lens: lensSelect.value, title: 'Live CDC workspace', nodes: [], edges: [] });
-  state.showingSample = false;
-} else {
-  canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
+cdcPopoverBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const nextHidden = !cdcPopover.hidden;
+  cdcPopover.hidden = nextHidden;
+  cdcPopoverBtn.setAttribute('aria-expanded', String(!nextHidden));
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!cdcPopover.hidden && !cdcPopover.contains(e.target) && !cdcPopoverBtn.contains(e.target)) {
+    cdcPopover.hidden = true;
+    cdcPopoverBtn.setAttribute('aria-expanded', 'false');
+  }
+});
+
+newWsBtn.addEventListener('click', async () => {
+  if (await confirmIfDirty('create a new workspace')) openNewWorkspaceDialog();
+});
+welcomeNewBtn.addEventListener('click', () => openNewWorkspaceDialog());
+newWsCancelBtn.addEventListener('click', () => newWsDialog.close());
+newWsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  newWsError.hidden = true;
+  const name = newWsNameInput.value.trim() || 'untitled';
+  const lens = newWsLensSelect.value || 'telos-workspace';
+  try {
+    if (session.bridgeAvailable && lens === 'telos-workspace' && newWsDirInput.value.trim()) {
+      const { graph } = await session.createLocalWorkspace({
+        dir: newWsDirInput.value.trim(),
+        name,
+        starterModule: newWsStarterInput.value.trim() || 'main',
+      });
+      state.showingSample = false;
+      applyLoadedGraph(graph);
+      announce(`Created local Telos workspace: ${name}`);
+    } else {
+      const { graph } = session.createStandaloneWorkspace({ name, lens });
+      state.showingSample = false;
+      applyLoadedGraph(graph);
+      announce(`Created standalone workspace: ${name}`);
+    }
+    newWsDialog.close();
+  } catch (err) {
+    newWsError.textContent = err.message;
+    newWsError.hidden = false;
+  }
+});
+
+openWsBtn.addEventListener('click', async () => {
+  if (await confirmIfDirty('open another workspace')) openOpenWorkspaceDialog();
+});
+welcomeOpenLocalBtn.addEventListener('click', () => openOpenWorkspaceDialog());
+openWsCancelBtn.addEventListener('click', () => openWsDialog.close());
+openWsPathBtn.addEventListener('click', async () => {
+  openWsError.hidden = true;
+  try {
+    await openLocalDir(openWsPathInput.value.trim());
+    openWsDialog.close();
+  } catch (err) {
+    openWsError.textContent = err.message;
+    openWsError.hidden = false;
+  }
+});
+
+const handleOpenBrowserJson = async () => {
+  try {
+    const { graph, filename } = await session.openBrowserFile();
+    state.showingSample = false;
+    applyLoadedGraph(graph);
+    if (openWsDialog.open) openWsDialog.close();
+    announce(`Opened ${filename}`);
+  } catch (err) {
+    if (err.message !== 'Cancelled') announce(`Open file failed: ${err.message}`);
+  }
+};
+openWsJsonFileBtn.addEventListener('click', handleOpenBrowserJson);
+welcomeOpenFileBtn.addEventListener('click', handleOpenBrowserJson);
+
+saveWsBtn.addEventListener('click', () => handleSaveWorkspace());
+verifyWsBtn.addEventListener('click', () => handleVerifyWorkspace());
+closeWsBtn.addEventListener('click', () => handleCloseWorkspace());
+
+const loadSample = () => {
+  stopSimulation();
+  cdcClient.disconnect();
+  const ds = SAMPLE_DATASETS[lensSelect.value] || SAMPLE_DATASETS['telos-workspace'];
+  session.mode = 'sample';
+  session.name = ds.title || lensSelect.value;
   state.showingSample = true;
-}
+  canvas.setGraph(ds);
+  session.markSaved(canvas.graph);
+  renderPalette();
+  renderModuleTree();
+  renderStudioInspector();
+  updateTelemetry();
+  announce(`Loaded ${lensSelect.value} sample dataset`);
+};
+loadSampleBtn.addEventListener('click', () => {
+  cdcPopover.hidden = true;
+  loadSample();
+});
+welcomeSampleBtn.addEventListener('click', loadSample);
 
 lensSelect.addEventListener('change', () => {
-  canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
-  state.showingSample = true;
-  if (workspaceRailTitleEl) workspaceRailTitleEl.textContent = 'Workspace modules';
-  renderModuleTree();
-  updateTelemetry();
-  announce(`Switched workspace lens to ${lensSelect.value}`);
-  try {
-    const nextUrl = new URL(window.location.href);
-    nextUrl.searchParams.set('lens', lensSelect.value);
-    window.history.replaceState(null, '', nextUrl);
-  } catch {
-    // Ignore history updates under restricted file:// contexts
+  if (session.mode === 'sample' || !session.isOpen()) {
+    loadSample();
+  } else {
+    canvas.setLens(lensSelect.value, { loadSample: false });
+    renderPalette();
+    renderStudioInspector();
+    updateTelemetry();
   }
 });
 
 connectBtn.addEventListener('click', () => {
   stopSimulation();
-  if (cdcClient.status === 'connected' || cdcClient.status === 'connecting' || cdcClient.status === 'reconnecting' || cdcClient.status === 'paused') {
+  if (['connected', 'connecting', 'reconnecting', 'paused'].includes(cdcClient.status)) {
     cdcClient.disconnect();
   } else {
     state.paused = false;
@@ -437,22 +1022,17 @@ connectBtn.addEventListener('click', () => {
     cdcClient.connect(sseUrlInput.value.trim(), topicFilterInput.value.trim());
   }
 });
-
 pauseBtn.addEventListener('click', () => {
   state.paused = !state.paused;
   pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
   cdcClient.setPaused(state.paused);
-  if (state.simTimer) {
-    setConnectionUI(state.paused ? 'paused' : 'simulating', state.paused ? 'Paused' : 'Swarm replay');
-  }
-  announce(state.paused ? 'Live CDC stream paused' : 'Live CDC stream resumed');
+  if (state.simTimer) setConnectionUI(state.paused ? 'paused' : 'simulating', state.paused ? 'Paused' : 'Swarm replay');
 });
-
 simulateBtn.addEventListener('click', () => {
+  cdcPopover.hidden = true;
   if (state.simTimer) {
     stopSimulation();
     setConnectionUI('disconnected', 'Offline');
-    announce('Stopped swarm replay');
   } else {
     state.paused = false;
     pauseBtn.textContent = 'Pause';
@@ -460,53 +1040,153 @@ simulateBtn.addEventListener('click', () => {
   }
 });
 
-if (loadSampleBtn) {
-  loadSampleBtn.addEventListener('click', () => {
-    stopSimulation();
-    cdcClient.disconnect();
-    canvas.setGraph(SAMPLE_DATASETS[lensSelect.value]);
-    state.showingSample = true;
-    state.workspaceName = '';
-    if (workspaceRailTitleEl) workspaceRailTitleEl.textContent = 'Workspace modules';
-    renderModuleTree();
-    updateTelemetry();
-    announce(`Loaded offline ${lensSelect.value} sample dataset`);
-  });
-}
-
 topicFilterInput.addEventListener('input', () => {
   state.topicFilter = topicFilterInput.value;
   renderFeed();
 });
-
 clearFeedBtn.addEventListener('click', () => {
   state.events.length = 0;
   state.selectedEventIdx = -1;
   payloadPreEl.textContent = 'Select an event to inspect its decoded Morphe envelope.';
   renderFeed();
   updateTelemetry();
-  announce('Cleared CDC event log');
 });
 
-canvas.addEventListener('prisma-drill', () => renderModuleTree());
+// Sync Studio rails on canvas changes
+canvas.addEventListener('prisma-drill', () => {
+  renderPalette();
+  renderModuleTree();
+  renderStudioInspector();
+});
+canvas.addEventListener('prisma-select', () => {
+  renderModuleTree();
+  renderStudioInspector();
+});
 canvas.addEventListener('prisma-change', () => {
   renderModuleTree();
+  renderStudioInspector();
   updateTelemetry();
 });
 
-// Initial render
+// Global Workspace Keyboard Shortcuts
+window.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    handleSaveWorkspace();
+  } else if (mod && e.key.toLowerCase() === 'o') {
+    e.preventDefault();
+    confirmIfDirty('open another workspace').then((ok) => ok && openOpenWorkspaceDialog());
+  } else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    confirmIfDirty('create a new workspace').then((ok) => ok && openNewWorkspaceDialog());
+  } else if (mod && e.shiftKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault();
+    handleVerifyWorkspace();
+  }
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (session.isDirty(canvas.graph)) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+// ---- Startup Boot Sequence ----
+const urlParams = new URLSearchParams(window.location.search);
+const initialLens = urlParams.get('lens') || 'telos-workspace';
+const initialStream = urlParams.get('stream');
+const initialOpen = urlParams.get('open');
+const initialPreload = urlParams.get('preload');
+const initialDrill = urlParams.get('drill');
+const autoSimulate = urlParams.get('simulate') === '1';
+const startWelcome = urlParams.get('welcome') === '1';
+
+lensSelect.value = SAMPLE_DATASETS[initialLens] ? initialLens : 'telos-workspace';
+if (initialDrill) state.pendingDrill = initialDrill;
+
 setConnectionUI('disconnected', 'Offline');
 renderAgents();
-renderModuleTree();
 renderFeed();
-updateTelemetry();
 
-if (initialStream) {
-  cdcClient.connect(initialStream, '');
-} else if (autoSimulate) {
-  startSimulation();
-} else if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
-  canvas.drillInto(state.pendingDrill);
-  state.pendingDrill = null;
-  renderModuleTree();
-}
+(async function boot() {
+  const bridge = await session.detectBridge();
+  statBridgeEl.textContent = bridge ? 'connected' : 'standalone';
+  if (bridge) {
+    await refreshDiscoveredWorkspaces();
+  }
+
+  if (initialOpen && bridge) {
+    try {
+      await openLocalDir(initialOpen);
+      if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
+        canvas.drillInto(state.pendingDrill);
+        state.pendingDrill = null;
+        renderPalette();
+        renderModuleTree();
+        renderStudioInspector();
+      }
+      return;
+    } catch (err) {
+      announce(`Could not open ${initialOpen}: ${err.message}`);
+    }
+  }
+
+  if (initialPreload) {
+    try {
+      const res = await fetch(initialPreload);
+      const data = await res.json();
+      session.mode = data?.meta?.sourceKind === 'telos-workspace' ? 'bridge-telos' : 'browser-json';
+      session.dir = data?.meta?.dir || '';
+      session.name = data?.title || 'Preloaded Workspace';
+      state.showingSample = false;
+      applyLoadedGraph(data);
+      session.markSaved(canvas.graph);
+      if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
+        canvas.drillInto(state.pendingDrill);
+        state.pendingDrill = null;
+        renderPalette();
+        renderModuleTree();
+        renderStudioInspector();
+      }
+      updateTelemetry();
+      return;
+    } catch (err) {
+      announce(`Could not preload ${initialPreload}: ${err.message}`);
+    }
+  }
+
+  if (initialStream) {
+    sseUrlInput.value = initialStream;
+    session.mode = 'live-cdc';
+    session.name = 'Live CDC workspace';
+    canvas.setGraph({ lens: lensSelect.value, title: 'Live CDC workspace', nodes: [], edges: [] });
+    state.showingSample = false;
+    renderPalette();
+    renderModuleTree();
+    renderStudioInspector();
+    updateTelemetry();
+    cdcClient.connect(initialStream, '');
+  } else if (autoSimulate) {
+    loadSample();
+    setRightTab('live');
+    startSimulation();
+  } else if (startWelcome) {
+    session.closeWorkspace();
+    canvas.setGraph({ lens: lensSelect.value, title: 'No workspace', nodes: [], edges: [] });
+    renderPalette();
+    renderModuleTree();
+    renderStudioInspector();
+    updateTelemetry();
+  } else {
+    loadSample();
+    if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
+      canvas.drillInto(state.pendingDrill);
+      state.pendingDrill = null;
+      renderPalette();
+      renderModuleTree();
+      renderStudioInspector();
+    }
+  }
+})();

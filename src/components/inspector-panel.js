@@ -104,17 +104,17 @@ export function renderInspectorHtml({
   }
 
   if (lens?.id === 'telos-workspace') {
-    if (node.kind === 'module') return renderTelosModuleInspector(graph, node);
-    if (node.kind === 'function') return renderTelosFunctionInspector(node);
+    if (node.kind === 'module') return renderTelosModuleInspector(graph, node, scopeId);
+    if (node.kind === 'function') return renderTelosFunctionInspector(node, scopeId);
     if (node.kind === 'struct') return renderTelosStructInspector(node);
     if (node.kind === 'enum') return renderTelosEnumInspector(node);
     if (node.kind === 'extern') return renderTelosExternInspector(node);
   }
 
-  return renderGenericNodeInspector(graph, node, lens);
+  return renderGenericNodeInspector(graph, node, lens, scopeId);
 }
 
-function renderTelosModuleInspector(graph, node) {
+function renderTelosModuleInspector(graph, node, scopeId) {
   const siblings = graph.getChildren(null).filter((n) => n.kind === 'module' && n.id !== node.id);
   const importedIds = new Set();
   const imports = [];
@@ -170,14 +170,14 @@ function renderTelosModuleInspector(graph, node) {
           : ''
       }
       <div class="insp-btn-row">
-        <button type="button" class="insp-btn primary" data-insp-act="drill-node">Open Module (L1)</button>
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Open Module (L1)</button>` : ''}
         <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
       </div>
     </div>
   `;
 }
 
-function renderTelosFunctionInspector(node) {
+function renderTelosFunctionInspector(node, scopeId) {
   const p = node.props || {};
   const params = Array.isArray(p.params) ? p.params : [];
   const effects = new Set(Array.isArray(p.effects) ? p.effects : []);
@@ -278,7 +278,7 @@ function renderTelosFunctionInspector(node) {
       </label>
 
       <div class="insp-btn-row">
-        <button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Blocks (L2)</button>
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Blocks (L2)</button>` : ''}
         <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
       </div>
     </div>
@@ -481,7 +481,7 @@ function renderBlockInspector(scopeNode, blk, diagnostics) {
   `;
 }
 
-function renderGenericNodeInspector(graph, node, lens) {
+function renderGenericNodeInspector(graph, node, lens, scopeId) {
   const kindMeta = lens?.nodeKinds?.[node.kind] || { label: node.kind, color: '#6366f1' };
   const fieldsHtml = (lens?.inspectorFields || [])
     .map((f) => {
@@ -523,7 +523,7 @@ function renderGenericNodeInspector(graph, node, lens) {
       </label>
       ${fieldsHtml}
       <div class="insp-btn-row">
-        ${graph.canDrillInto(node.id) ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Drill Into</button>` : ''}
+        ${graph.canDrillInto(node.id) && node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Drill Into</button>` : ''}
         <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
       </div>
     </div>

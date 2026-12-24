@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>Prisma Live Studio — Real-Time Telos &amp; MorpheKVG Workbench</title>
+  <title>Prisma Live Studio — Interactive Telos &amp; MorpheKVG Workbench</title>
   <link rel="stylesheet" href="../src/live/studio.css" />
 </head>
 <body>
   <a class="skip-link" href="#main-canvas">Skip to graph canvas</a>
 
-  <div class="studio-shell">
+  <div class="studio-shell" id="studioShell">
     <header class="studio-header">
       <div class="header-group">
         <a class="brand-lockup" href="./studio.html" translate="no">
@@ -21,55 +21,88 @@
               <polyline points="22 8.5 12 15.5 2 8.5"></polyline>
             </svg>
           </span>
-          <h1 class="brand-title">Prisma Live Studio</h1>
+          <h1 class="brand-title">Prisma Studio</h1>
         </a>
 
         <span class="header-divider" aria-hidden="true"></span>
 
-        <div class="lens-select-wrap">
-          <label class="field-label" for="lensSelect">Lens</label>
-          <select class="studio-select" id="lensSelect" name="lens"></select>
+        <div class="ws-pill" id="workspacePill" title="Active workspace">
+          <span class="ws-name" id="workspaceNameBadge">No workspace</span>
+          <span class="ws-mode-tag" id="workspaceModeTag">Standalone</span>
+          <span class="ws-dirty-dot" id="dirtyBadge" hidden>• Unsaved</span>
+        </div>
+
+        <div class="ws-actions" role="toolbar" aria-label="Workspace actions">
+          <button class="btn" id="newWsBtn" type="button" title="New workspace (Ctrl+Shift+N)">New</button>
+          <button class="btn" id="openWsBtn" type="button" title="Open workspace (Ctrl+O)">Open</button>
+          <button class="btn btn-signal" id="saveWsBtn" type="button" title="Save workspace (Ctrl+S)">Save</button>
+          <button class="btn" id="verifyWsBtn" type="button" title="Verify with Z3 (Ctrl+Shift+V)">Verify Z3</button>
+          <button class="btn" id="closeWsBtn" type="button" title="Close workspace">Close</button>
         </div>
       </div>
 
       <div class="header-group">
-        <label class="field-label" for="sseUrlInput">CDC relay</label>
-        <input
-          class="studio-input"
-          id="sseUrlInput"
-          name="cdc_stream_url"
-          type="url"
-          value="http://127.0.0.1:8090/api/cdc/stream"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <button class="btn btn-signal" id="connectBtn" type="button">Connect stream</button>
-        <button class="btn" id="pauseBtn" type="button" disabled>Pause</button>
-        <button class="btn" id="simulateBtn" type="button">Simulate swarm</button>
-        <button class="btn" id="loadSampleBtn" type="button">Load sample</button>
-        <span class="connection-pill" id="connectionPill" data-state="disconnected">
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <circle cx="5" cy="5" r="4" fill="currentColor"></circle>
-          </svg>
-          <span id="connectionText">Offline</span>
-        </span>
+        <div class="lens-select-wrap">
+          <label class="field-label" for="lensSelect">Lens</label>
+          <select class="studio-select" id="lensSelect" name="lens"></select>
+        </div>
+
+        <span class="header-divider" aria-hidden="true"></span>
+
+        <div class="cdc-popover-anchor">
+          <button
+            class="connection-pill"
+            id="cdcPopoverBtn"
+            type="button"
+            data-state="disconnected"
+            aria-expanded="false"
+            aria-controls="cdcPopover"
+          >
+            <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+              <circle cx="5" cy="5" r="4" fill="currentColor"></circle>
+            </svg>
+            <span id="connectionText">Offline</span>
+          </button>
+
+          <div class="cdc-popover" id="cdcPopover" hidden>
+            <div class="cdc-pop-title">Live MorpheKVG CDC Stream</div>
+            <label class="cdc-pop-field">
+              <span>SSE Relay URL</span>
+              <input
+                class="studio-input"
+                id="sseUrlInput"
+                name="cdc_stream_url"
+                type="url"
+                value="/api/cdc/stream"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <div class="cdc-pop-actions">
+              <button class="btn btn-signal" id="connectBtn" type="button">Connect stream</button>
+              <button class="btn" id="pauseBtn" type="button" disabled>Pause</button>
+            </div>
+            <div class="cdc-pop-actions">
+              <button class="btn" id="simulateBtn" type="button">Simulate swarm</button>
+              <button class="btn" id="loadSampleBtn" type="button">Load sample</button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
-    <aside class="rail-left" aria-label="Workspace modules and active agents">
-      <section class="rail-section">
+    <aside class="rail-left" aria-label="Node palette and workspace outline">
+      <section class="rail-section palette-section">
         <div class="rail-header">
-          <h2 class="rail-title">Swarm agents</h2>
-          <span class="rail-count" id="agentCount">0</span>
+          <h2 class="rail-title" id="paletteTitle">Add Palette</h2>
+          <span class="rail-count" id="paletteLevelBadge">L0</span>
         </div>
-        <div class="rail-scroll">
-          <ul class="agent-list" id="agentList"></ul>
-        </div>
+        <div class="rail-scroll palette-scroll" id="paletteContainer"></div>
       </section>
 
       <section class="rail-section grow">
         <div class="rail-header">
-          <h2 class="rail-title" id="workspaceRailTitle">Workspace modules</h2>
+          <h2 class="rail-title" id="workspaceRailTitle">Workspace outline</h2>
           <span class="rail-count" id="moduleCount">0</span>
         </div>
         <div class="rail-scroll">
@@ -80,41 +113,96 @@
 
     <main class="canvas-main" id="main-canvas" tabindex="-1">
       <prisma-canvas id="studioCanvas" lens="telos-workspace" hide-inspector></prisma-canvas>
+
+      <section class="welcome-overlay" id="welcomeOverlay" hidden aria-label="Workspace launcher">
+        <div class="welcome-card">
+          <div class="welcome-eyebrow">Project Prisma · Visual Authoring Workbench</div>
+          <h2 class="welcome-heading">Build &amp; verify top-down — Workspace → Module → Blockly AST</h2>
+          <p class="welcome-copy">
+            Create or open a local Telos workspace (backed by live Z3 verification) or work offline with standalone <code>.prisma.json</code> files.
+          </p>
+          <div class="welcome-actions">
+            <button class="btn btn-signal" id="welcomeNewBtn" type="button">+ New Workspace</button>
+            <button class="btn" id="welcomeOpenLocalBtn" type="button">Open Local Workspace</button>
+            <button class="btn" id="welcomeOpenFileBtn" type="button">Open .prisma.json…</button>
+            <button class="btn" id="welcomeSampleBtn" type="button">Explore Sample</button>
+          </div>
+          <div class="welcome-recent" id="welcomeDiscoveredWrap" hidden>
+            <div class="welcome-recent-title">Discovered local Telos workspaces</div>
+            <ul class="welcome-recent-list" id="welcomeDiscoveredList"></ul>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <aside class="rail-right" aria-label="Live MorpheKVG CDC event stream">
-      <div class="rail-header">
-        <h2 class="rail-title">Live CDC stream</h2>
-        <span class="rail-count" id="eventCount">0</span>
+    <aside class="rail-right" aria-label="Inspector, Z3 diagnostics, and live CDC stream">
+      <div class="right-tabs" role="tablist" aria-label="Right rail panels">
+        <button class="right-tab active" id="tabInspectorBtn" type="button" role="tab" aria-selected="true" aria-controls="panelInspector">
+          Inspector
+        </button>
+        <button class="right-tab" id="tabLiveBtn" type="button" role="tab" aria-selected="false" aria-controls="panelLive">
+          Z3 &amp; Live CDC
+          <span class="tab-badge" id="liveBadgeCount">0</span>
+        </button>
       </div>
 
-      <div class="stream-controls">
-        <label class="sr-only" for="topicFilterInput">Filter events by topic</label>
-        <input
-          class="studio-input"
-          id="topicFilterInput"
-          name="topic_filter"
-          type="search"
-          placeholder="Filter topic (e.g. graph.node.)…"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <button class="btn" id="clearFeedBtn" type="button">Clear</button>
+      <div class="right-panel" id="panelInspector" role="tabpanel" aria-labelledby="tabInspectorBtn">
+        <div class="rail-scroll inspector-scroll" id="studioInspectorHost"></div>
       </div>
 
-      <div class="rail-scroll" tabindex="0" role="region" aria-label="CDC event log">
-        <ul class="event-feed" id="eventFeed"></ul>
-      </div>
+      <div class="right-panel" id="panelLive" role="tabpanel" aria-labelledby="tabLiveBtn" hidden>
+        <section class="rail-section diag-section">
+          <div class="rail-header">
+            <h2 class="rail-title">Z3 Verification</h2>
+            <span class="rail-count" id="diagCount">0</span>
+          </div>
+          <div class="diag-summary" id="diagSummary">Click Verify Z3 (Ctrl+Shift+V) to prove contracts &amp; bounds.</div>
+          <ul class="diag-list" id="diagList"></ul>
+        </section>
 
-      <section class="payload-pane" aria-label="Selected CDC envelope payload">
-        <h3 class="rail-title">Decoded Morphe envelope</h3>
-        <pre class="payload-pre" id="payloadPre" translate="no">Select an event to inspect its decoded Morphe envelope.</pre>
-      </section>
+        <section class="rail-section agents-section">
+          <div class="rail-header">
+            <h2 class="rail-title">Swarm agents</h2>
+            <span class="rail-count" id="agentCount">0</span>
+          </div>
+          <div class="rail-scroll">
+            <ul class="agent-list" id="agentList"></ul>
+          </div>
+        </section>
+
+        <section class="rail-section grow cdc-section">
+          <div class="rail-header">
+            <h2 class="rail-title">Live CDC stream</h2>
+            <span class="rail-count" id="eventCount">0</span>
+          </div>
+          <div class="stream-controls">
+            <label class="sr-only" for="topicFilterInput">Filter events by topic</label>
+            <input
+              class="studio-input"
+              id="topicFilterInput"
+              name="topic_filter"
+              type="search"
+              placeholder="Filter topic…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn" id="clearFeedBtn" type="button">Clear</button>
+          </div>
+          <div class="rail-scroll" tabindex="0" role="region" aria-label="CDC event log">
+            <ul class="event-feed" id="eventFeed"></ul>
+          </div>
+          <section class="payload-pane" aria-label="Selected CDC envelope payload">
+            <h3 class="rail-title">Decoded Morphe envelope</h3>
+            <pre class="payload-pre" id="payloadPre" translate="no">Select an event to inspect its decoded Morphe envelope.</pre>
+          </section>
+        </section>
+      </div>
     </aside>
 
     <footer class="studio-footer">
       <div class="live-status-region" id="liveStatus" role="status" aria-live="polite"></div>
       <div class="telemetry-strip" translate="no">
+        <span class="telemetry-kv">bridge <strong id="statBridge">checking…</strong></span>
         <span class="telemetry-kv">seq <strong id="statSeq">0</strong></span>
         <span class="telemetry-kv">hlc <strong id="statHlc">—</strong></span>
         <span class="telemetry-kv">nodes <strong id="statNodes">0</strong></span>
@@ -122,6 +210,69 @@
       </div>
     </footer>
   </div>
+
+  <!-- New Workspace Dialog -->
+  <dialog class="studio-dialog" id="newWsDialog">
+    <form method="dialog" class="dialog-form" id="newWsForm">
+      <h2 class="dialog-title">New Workspace</h2>
+      <label class="dialog-field">
+        <span>Workspace Name</span>
+        <input type="text" id="newWsNameInput" value="my_telos_app" required />
+      </label>
+      <label class="dialog-field" id="newWsDirField">
+        <span>Directory Path (under workspace root)</span>
+        <input type="text" id="newWsDirInput" placeholder="e.g. my_telos_app" />
+      </label>
+      <label class="dialog-field" id="newWsStarterField">
+        <span>Starter Module Name</span>
+        <input type="text" id="newWsStarterInput" value="main" />
+      </label>
+      <label class="dialog-field">
+        <span>Lens</span>
+        <select id="newWsLensSelect"></select>
+      </label>
+      <div class="dialog-error" id="newWsError" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" id="newWsCancelBtn">Cancel</button>
+        <button class="btn btn-signal" type="submit" id="newWsSubmitBtn">Create Workspace</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Open Workspace Dialog -->
+  <dialog class="studio-dialog" id="openWsDialog">
+    <div class="dialog-form">
+      <h2 class="dialog-title">Open Workspace</h2>
+      <div id="openWsBridgeSection">
+        <div class="dialog-subhead">Discovered Local Telos Workspaces</div>
+        <ul class="discover-list" id="discoverList"></ul>
+        <div class="dialog-subhead">Or open by directory path</div>
+        <div class="dialog-inline-row">
+          <input type="text" id="openWsPathInput" placeholder="/home/darkfell/dev/project_telos/stdlib" />
+          <button class="btn btn-signal" type="button" id="openWsPathBtn">Open</button>
+        </div>
+      </div>
+      <div class="dialog-divider"><span>Standalone File</span></div>
+      <button class="btn" type="button" id="openWsJsonFileBtn">Open .prisma.json file from browser…</button>
+      <div class="dialog-error" id="openWsError" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" id="openWsCancelBtn">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Unsaved Changes Guard Dialog -->
+  <dialog class="studio-dialog" id="dirtyDialog">
+    <div class="dialog-form">
+      <h2 class="dialog-title">Unsaved Changes</h2>
+      <p class="dialog-copy" id="dirtyDialogCopy">You have unsaved edits in the active workspace. What would you like to do?</p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" id="dirtyCancelBtn">Cancel</button>
+        <button class="btn btn-danger" type="button" id="dirtyDiscardBtn">Discard</button>
+        <button class="btn btn-signal" type="button" id="dirtySaveBtn">Save &amp; Continue</button>
+      </div>
+    </div>
+  </dialog>
 
   <script type="module" src="../src/live/studio.js"></script>
 </body>
