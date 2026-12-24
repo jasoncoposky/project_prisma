@@ -1,0 +1,520 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Node 20+ Studio Bridge Server for Project Prisma.
+ *
+ * Capabilities:
+ *  - Serves static project_prisma files (/ -> demo/studio.html)
+ *  - Sandboxed local Telos workspace discovery, open, new, atomic non-destructive save,
+ *    and Z3 verification via the real `telos` CLI (`fmt`, `ws verify`).
+ *  - Transparent SSE/HTTP proxy for `/api/cdc/*` to `morphe_cdc_relay`.
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { createStarterTelosModule } from '../src/model/telos-codec.js';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+const SKIP_SCAN_DIRS = new Set([
+  '.git', '.telos_ws', 'node_modules', 'build', 'build-debug', 'build-ninja', 'tmp', 'dist', 'target',
+]);
+
+function execFilePromise(cmd, args, { input = null, cwd = undefined, timeout = 60000 } = {}) {
+  return new Promise((resolve) => {
+    const child = execFile(
+      cmd,
+      args,
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, cwd, timeout },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: stdout || '',
+          stderr: stderr || '',
+          error: err ? err.message : '',
+        });
+      }
+    );
+    if (input !== null && child.stdin) {
+      child.stdin.write(input);
+      child.stdin.end();
+    }
+  });
+}
+
+function readJsonBody(req, maxBytes = 16 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(new Error(`Invalid JSON body: ${e.message}`));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, obj) {
+  const payload = JSON.stringify(obj);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'access-control-allow-origin': '*',
+  });
+  res.end(payload);
+}
+
+/**
+ * Resolves `targetPath` strictly inside `realRoot`. Blocks `..` traversal and symlinks
+ * pointing outside `realRoot`. Supports creating new directories whose deepest existing
+ * ancestor must live inside `realRoot`.
+ */
+function resolveSafePath(realRoot, targetPath, { allowMissing = false } = {}) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    return { ok: false, status: 400, error: 'Missing path' };
+  }
+  const candidate = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(realRoot, targetPath);
+
+  const isInside = (p) => p === realRoot || p.startsWith(realRoot + path.sep);
+
+  if (!isInside(candidate)) {
+    return { ok: false, status: 403, error: `Path outside allowed root: ${targetPath}` };
+  }
+
+  if (fs.existsSync(candidate)) {
+    const realTarget = fs.realpathSync(candidate);
+    if (!isInside(realTarget)) {
+      return { ok: false, status: 403, error: `Symlink escapes allowed root: ${targetPath}` };
+    }
+    return { ok: true, resolved: realTarget };
+  }
+
+  if (!allowMissing) {
+    return { ok: false, status: 404, error: `Path does not exist: ${targetPath}` };
+  }
+
+  // Walk up to nearest existing ancestor and verify its realpath is inside realRoot
+  let ancestor = path.dirname(candidate);
+  const tailParts = [path.basename(candidate)];
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) {
+      return { ok: false, status: 403, error: 'Invalid path ancestor' };
+    }
+    tailParts.unshift(path.basename(ancestor));
+    ancestor = parent;
+  }
+  const realAncestor = fs.realpathSync(ancestor);
+  if (!isInside(realAncestor)) {
+    return { ok: false, status: 403, error: `Parent directory escapes allowed root` };
+  }
+  const finalResolved = path.join(realAncestor, ...tailParts);
+  if (!isInside(finalResolved)) {
+    return { ok: false, status: 403, error: 'Resolved path escapes allowed root' };
+  }
+  return { ok: true, resolved: finalResolved };
+}
+
+function writeFileAtomic(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${Date.now()}`);
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function discoverWorkspaces(realRoot, maxDepth = 3) {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    const manifestPath = path.join(dir, 'telos.workspace.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        found.push({
+          name: m.workspace_name || path.basename(dir),
+          dir,
+          relPath: path.relative(realRoot, dir) || '.',
+          moduleCount: Array.isArray(m.modules) ? m.modules.length : 0,
+          format: m.default_format || 'sexpr',
+        });
+      } catch {
+        // skip unreadable manifest
+      }
+    }
+    if (depth === maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (SKIP_SCAN_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+      walk(path.join(dir, ent.name), depth + 1);
+    }
+  };
+  walk(realRoot, 0);
+  found.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return found;
+}
+
+function extractJsonObject(text) {
+  const idx = text.indexOf('{');
+  if (idx < 0) return null;
+  try {
+    return JSON.parse(text.slice(idx));
+  } catch {
+    return null;
+  }
+}
+
+export function createStudioBridgeServer({
+  rootDir = path.resolve(process.cwd(), '..'),
+  staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+  telosBin = process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos',
+  cdcRelayUrl = process.env.PRISMA_CDC_RELAY || 'http://127.0.0.1:8090',
+} = {}) {
+  const realRoot = fs.realpathSync(path.resolve(rootDir));
+  const realStatic = fs.realpathSync(path.resolve(staticDir));
+
+  async function openWorkspace(wsDir) {
+    const manifestPath = path.join(wsDir, 'telos.workspace.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { ok: false, status: 404, error: `No telos.workspace.json found in ${wsDir}` };
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const modules = [];
+    for (const modEntry of manifest.modules || []) {
+      const modCheck = resolveSafePath(wsDir, modEntry.path);
+      if (!modCheck.ok) {
+        return { ok: false, status: 400, error: `Invalid module path '${modEntry.path}': ${modCheck.error}` };
+      }
+      const rawText = fs.readFileSync(modCheck.resolved, 'utf8');
+      const fmt = await execFilePromise(telosBin, ['fmt', '--input', modCheck.resolved, '--to', 'json']);
+      if (!fmt.ok) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Failed to parse module '${modEntry.name}': ${fmt.stderr || fmt.stdout || fmt.error}`,
+        };
+      }
+      const irJson = JSON.parse(fmt.stdout);
+      modules.push({
+        name: modEntry.name,
+        relPath: modEntry.path,
+        irJson,
+        rawSexpr: rawText,
+      });
+    }
+    return {
+      ok: true,
+      status: 200,
+      workspace: { dir: wsDir, manifest, modules },
+    };
+  }
+
+  function proxyCdc(req, res) {
+    const upstream = new URL(req.url, cdcRelayUrl);
+    const proxyReq = http.request(
+      upstream,
+      {
+        method: req.method,
+        headers: {
+          ...req.headers,
+          host: upstream.host,
+        },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 200, {
+          ...proxyRes.headers,
+          'access-control-allow-origin': '*',
+        });
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on('error', (err) => {
+      if (!res.headersSent) {
+        sendJson(res, 502, { ok: false, error: `CDC relay unreachable (${cdcRelayUrl}): ${err.message}` });
+      } else {
+        res.end();
+      }
+    });
+    req.on('close', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  }
+
+  return http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const pathname = urlObj.pathname;
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': 'content-type, last-event-id',
+      });
+      res.end();
+      return;
+    }
+
+    // Transparent SSE/HTTP proxy for MorpheKVG CDC relay
+    if (pathname.startsWith('/api/cdc/')) {
+      proxyCdc(req, res);
+      return;
+    }
+
+    // Studio Bridge health
+    if (req.method === 'GET' && pathname === '/api/studio/health') {
+      sendJson(res, 200, {
+        ok: true,
+        version: '0.2.0',
+        rootDir: realRoot,
+        telosBin,
+        telosAvailable: fs.existsSync(telosBin),
+        cdcRelayUrl,
+      });
+      return;
+    }
+
+    // Discover local Telos workspaces under rootDir
+    if (req.method === 'GET' && pathname === '/api/workspaces/discover') {
+      const maxDepth = Math.min(5, Math.max(1, Number.parseInt(urlObj.searchParams.get('maxDepth') || '3', 10) || 3));
+      const workspaces = discoverWorkspaces(realRoot, maxDepth);
+      sendJson(res, 200, { ok: true, rootDir: realRoot, workspaces });
+      return;
+    }
+
+    // Open existing workspace
+    if (req.method === 'POST' && pathname === '/api/workspace/open') {
+      try {
+        const body = await readJsonBody(req);
+        const safe = resolveSafePath(realRoot, body.dir);
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+        const result = await openWorkspace(safe.resolved);
+        return sendJson(res, result.status, result.ok ? { ok: true, workspace: result.workspace } : { ok: false, error: result.error });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Create new workspace
+    if (req.method === 'POST' && pathname === '/api/workspace/new') {
+      try {
+        const body = await readJsonBody(req);
+        const safe = resolveSafePath(realRoot, body.dir, { allowMissing: true });
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+        const wsName = String(body.name || path.basename(safe.resolved)).trim() || 'telos_app';
+        const starterName = String(body.starterModule || 'main').trim() || 'main';
+        const starterIr = createStarterTelosModule(starterName, 'main');
+        const fmt = await execFilePromise(telosBin, ['fmt', '--input', '-', '--to', 'sexpr'], {
+          input: JSON.stringify(starterIr),
+        });
+        if (!fmt.ok) {
+          return sendJson(res, 500, { ok: false, error: `telos fmt failed: ${fmt.stderr || fmt.stdout}` });
+        }
+
+        fs.mkdirSync(safe.resolved, { recursive: true });
+        const relPath = `${starterName}.telos`;
+        const manifest = {
+          schema_version: 1,
+          workspace_name: wsName,
+          default_format: 'sexpr',
+          modules: [{ name: starterName, path: relPath }],
+        };
+        writeFileAtomic(path.join(safe.resolved, 'telos.workspace.json'), JSON.stringify(manifest, null, 2) + '\n');
+        writeFileAtomic(path.join(safe.resolved, relPath), fmt.stdout);
+
+        const opened = await openWorkspace(safe.resolved);
+        return sendJson(res, opened.status, opened.ok ? { ok: true, workspace: opened.workspace } : { ok: false, error: opened.error });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Atomic, non-destructive Save
+    if (req.method === 'POST' && pathname === '/api/workspace/save') {
+      try {
+        const body = await readJsonBody(req);
+        const safe = resolveSafePath(realRoot, body.dir, { allowMissing: true });
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+        const wsDir = safe.resolved;
+        const manifest = body.manifest;
+        const modules = Array.isArray(body.modules) ? body.modules : [];
+        if (!manifest || typeof manifest !== 'object') {
+          return sendJson(res, 400, { ok: false, error: 'Missing manifest object' });
+        }
+
+        // Phase 1: Validate & format ALL modules in memory before touching disk!
+        const formattedOutputs = [];
+        const diagnostics = [];
+        for (const mod of modules) {
+          const modSafe = resolveSafePath(wsDir, mod.relPath || `${mod.name}.telos`, { allowMissing: true });
+          if (!modSafe.ok) {
+            diagnostics.push({
+              module: mod.name,
+              code: 'InvalidPath',
+              json_path: '$',
+              message: modSafe.error,
+            });
+            continue;
+          }
+          const fmt = await execFilePromise(telosBin, ['fmt', '--input', '-', '--to', 'sexpr'], {
+            input: JSON.stringify(mod.irJson),
+          });
+          if (!fmt.ok) {
+            const parsedErr = extractJsonObject(fmt.stderr) || extractJsonObject(fmt.stdout);
+            if (parsedErr && Array.isArray(parsedErr.diagnostics)) {
+              for (const d of parsedErr.diagnostics) {
+                diagnostics.push({ module: mod.name, ...d });
+              }
+            } else {
+              diagnostics.push({
+                module: mod.name,
+                code: 'FormatError',
+                json_path: '$',
+                message: (fmt.stderr || fmt.stdout || fmt.error || 'telos fmt failed').trim(),
+              });
+            }
+          } else {
+            formattedOutputs.push({
+              name: mod.name,
+              relPath: mod.relPath || `${mod.name}.telos`,
+              absPath: modSafe.resolved,
+              content: fmt.stdout,
+            });
+          }
+        }
+
+        if (diagnostics.length > 0) {
+          return sendJson(res, 422, {
+            ok: false,
+            error: 'Validation failed; no files were overwritten on disk.',
+            diagnostics,
+          });
+        }
+
+        // Phase 2: Atomic writes
+        fs.mkdirSync(wsDir, { recursive: true });
+        const savedFiles = [];
+        for (const out of formattedOutputs) {
+          writeFileAtomic(out.absPath, out.content);
+          savedFiles.push(out.relPath);
+        }
+        writeFileAtomic(path.join(wsDir, 'telos.workspace.json'), JSON.stringify(manifest, null, 2) + '\n');
+        savedFiles.push('telos.workspace.json');
+
+        return sendJson(res, 200, { ok: true, savedFiles, diagnostics: [] });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Live Z3 verification via `telos ws verify`
+    if (req.method === 'POST' && pathname === '/api/workspace/verify') {
+      try {
+        const body = await readJsonBody(req);
+        const safe = resolveSafePath(realRoot, body.dir);
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+        const run = await execFilePromise(telosBin, ['ws', 'verify', '--dir', safe.resolved], {
+          timeout: 120000,
+        });
+        const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
+        if (!parsed) {
+          return sendJson(res, 500, {
+            ok: false,
+            error: `telos ws verify produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`,
+            diagnostics: [],
+          });
+        }
+        return sendJson(res, 200, {
+          ok: Boolean(parsed.ok),
+          orderedModules: parsed.ordered_module_names || [],
+          report: parsed.report || {},
+          moduleReports: parsed.module_reports || {},
+          diagnostics: parsed.diagnostics || [],
+        });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Static file serving for project_prisma
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const rel = pathname === '/' ? 'demo/studio.html' : pathname.replace(/^\/+/, '');
+      const fileCheck = resolveSafePath(realStatic, rel);
+      if (!fileCheck.ok || !fs.statSync(fileCheck.resolved).isFile()) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      const ext = path.extname(fileCheck.resolved).toLowerCase();
+      res.writeHead(200, {
+        'content-type': MIME[ext] || 'application/octet-stream',
+        'cache-control': 'no-cache',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        fs.createReadStream(fileCheck.resolved).pipe(res);
+      }
+      return;
+    }
+
+    sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+  });
+}
+
+// CLI entrypoint
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const getArg = (flag, fallback) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
+  };
+  const port = Number.parseInt(getArg('--port', '4174'), 10) || 4174;
+  const host = getArg('--host', '127.0.0.1');
+  const rootDir = getArg('--root', path.resolve(process.cwd(), '..'));
+  const telosBin = getArg('--telos-bin', process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos');
+  const cdcRelayUrl = getArg('--cdc', process.env.PRISMA_CDC_RELAY || 'http://127.0.0.1:8090');
+
+  const server = createStudioBridgeServer({ rootDir, telosBin, cdcRelayUrl });
+  server.listen(port, host, () => {
+    console.log(`Prisma Interactive Studio: http://${host}:${port}/demo/studio.html`);
+    console.log(`  Workspace root: ${fs.realpathSync(path.resolve(rootDir))}`);
+    console.log(`  Telos CLI:      ${telosBin}`);
+    console.log(`  CDC Relay:      ${cdcRelayUrl}`);
+  });
+}

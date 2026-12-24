@@ -7,19 +7,22 @@
   "exports": {
     ".": "./src/index.js",
     "./model": "./src/model/graph.js",
+    "./codec": "./src/model/telos-codec.js",
+    "./workspace-io": "./src/model/workspace-io.js",
     "./lenses": "./src/lenses/index.js",
     "./samples": "./src/samples/datasets.js",
     "./live": "./src/live/cdc-client.js"
   },
   "files": [
     "src/",
+    "server/",
     "demo/",
     "README.md"
   ],
   "scripts": {
     "test": "node --test tests/*.test.js",
     "verify:browser": "node tests/browser_verify.mjs",
-    "studio": "node -e \"import('node:http').then(async ({createServer})=>{const fs=await import('node:fs');const path=await import('node:path');const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml'};createServer((req,res)=>{const u=(req.url||'/').split('?')[0];const p=path.join(process.cwd(),u==='/'?'demo/studio.html':u.slice(1));if(fs.existsSync(p)&&fs.statSync(p).isFile()){res.writeHead(200,{'content-type':mime[path.extname(p)]||'application/octet-stream'});fs.createReadStream(p).pipe(res);}else{res.writeHead(404);res.end('Not found');}}).listen(4174,()=>console.log('Prisma Live Studio: http://localhost:4174/demo/studio.html'));})\"",
+    "studio": "node server/studio-bridge.mjs --port 4174 --root .. --cdc http://127.0.0.1:8090",
     "demo": "node -e \"import('node:http').then(async ({createServer})=>{const fs=await import('node:fs');const path=await import('node:path');const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml'};createServer((req,res)=>{const u=(req.url||'/').split('?')[0];const p=path.join(process.cwd(),u==='/'?'demo/index.html':u.slice(1));if(fs.existsSync(p)&&fs.statSync(p).isFile()){res.writeHead(200,{'content-type':mime[path.extname(p)]||'application/octet-stream'});fs.createReadStream(p).pipe(res);}else{res.writeHead(404);res.end('Not found');}}).listen(4173,()=>console.log('Prisma demo: http://localhost:4173'));})\""
   },
   "keywords": [
