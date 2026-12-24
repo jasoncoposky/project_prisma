@@ -430,7 +430,10 @@ export class PrismaGraph {
   canDrillInto(nodeId) {
     const node = this.nodes.get(nodeId);
     if (!node) return false;
-    return this.hasChildren(nodeId) || (Array.isArray(node.blocks) && node.blocks.length > 0);
+    if (this.hasChildren(nodeId) || (Array.isArray(node.blocks) && node.blocks.length > 0)) {
+      return true;
+    }
+    return ['module', 'function', 'policy_group', 'rule', 'active_object', 'handler'].includes(node.kind);
   }
 
   getBreadcrumbs(scopeId = null) {

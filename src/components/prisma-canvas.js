@@ -1,7 +1,15 @@
 import { PrismaGraph } from '../model/graph.js';
-import { getLens, listLenses } from '../lenses/index.js';
+import { getLens } from '../lenses/index.js';
 import { SAMPLE_DATASETS } from '../samples/datasets.js';
 import { applyCdcEventToGraph } from '../live/cdc-client.js';
+import {
+  BLOCK_PALETTE,
+  createBlockTemplate,
+  renderBlocklyEditorHtml,
+  wireBlocklyEditorEvents,
+} from './blockly-editor.js';
+import { renderInspectorHtml, wireInspectorEvents } from './inspector-panel.js';
+import { showContextMenu, showQuickAddPopover, closeFloatingMenus } from './context-menu.js';
 
 const STYLES = `
 :host {
@@ -548,6 +556,523 @@ svg.edges-layer {
   flex-wrap: wrap;
 }
 
+/* Interactive Node/Edge States & Marquee */
+.node-card.has-diag {
+  border-color: #f43f5e !important;
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.35), 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+.node-title-input {
+  width: 100%;
+  min-width: 80px;
+  background: #0b0f19;
+  color: #f8fafc;
+  border: 1px solid #38bdf8;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: var(--prisma-font);
+  outline: none;
+}
+.edge-path {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.edge-path:hover {
+  stroke: #93c5fd;
+  stroke-width: 2.8;
+}
+.edge-path.selected {
+  stroke: #38bdf8;
+  stroke-width: 3.2;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.55));
+}
+.wire-preview {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 2.4;
+  stroke-dasharray: 6 4;
+  pointer-events: none;
+}
+.wire-preview.invalid {
+  stroke: #f43f5e;
+}
+.port.snap-valid {
+  transform: scale(1.45);
+  background: #10b981 !important;
+  border-color: #ecfdf5 !important;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.35);
+}
+.port.snap-invalid {
+  transform: scale(1.35);
+  background: #f43f5e !important;
+  border-color: #fff1f2 !important;
+  box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.35);
+}
+.marquee-box {
+  position: absolute;
+  border: 1.5px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 25;
+}
+.wire-tooltip {
+  position: absolute;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #1f2937;
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
+  font-size: 11px;
+  font-family: var(--prisma-mono);
+  pointer-events: none;
+  z-index: 40;
+}
+.tool-seg {
+  display: inline-flex;
+  border: 1px solid var(--prisma-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--prisma-surface-2);
+}
+.tool-seg button {
+  background: transparent;
+  color: var(--prisma-muted);
+  border: none;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tool-seg button.active {
+  background: var(--prisma-lens-accent, #6366f1);
+  color: #fff;
+}
+
+/* Nested L2 Blockly C-Block Editor */
+.blockly-shell {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 16px 22px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.08), transparent 45%), var(--prisma-bg);
+}
+.contract-ribbon {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.contract-ribbon-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.contract-sig-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.contract-kind-pill {
+  font-family: var(--prisma-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+.contract-sig {
+  font-family: var(--prisma-mono);
+  font-size: 13px;
+  color: #f8fafc;
+  font-weight: 600;
+  word-break: break-word;
+}
+.contract-ribbon-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.contract-status {
+  font-family: var(--prisma-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+.contract-status[data-tone="verified"] {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+.contract-status[data-tone="error"] {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+.ribbon-btn {
+  background: var(--prisma-surface-2);
+  color: var(--prisma-text);
+  border: 1px solid var(--prisma-border);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ribbon-btn:hover { border-color: rgba(148, 163, 184, 0.55); }
+.contract-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ribbon-chip {
+  font-family: var(--prisma-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+}
+.ribbon-chip.chip-eff { border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
+.ribbon-chip.chip-pure { border-color: rgba(16, 185, 129, 0.35); color: #6ee7b7; }
+.ribbon-chip.chip-req { border-color: rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+.ribbon-chip.chip-ens { border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
+.ribbon-chip.chip-dec { border-color: rgba(168, 85, 247, 0.4); color: #d8b4fe; }
+
+.blockly-stack {
+  max-width: 980px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.blockly-empty {
+  padding: 24px;
+  border: 1px dashed rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+  color: var(--prisma-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.cblock {
+  border-radius: 9px;
+  background: var(--prisma-surface);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left: 4px solid var(--cblock-accent, #38bdf8);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+  transition: border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+.cblock.selected {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28), 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.cblock.has-diag {
+  border-color: #f43f5e;
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.3);
+}
+.cblock.dragging { opacity: 0.45; }
+.cblock-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  flex-wrap: wrap;
+}
+.blk-grip {
+  color: rgba(148, 163, 184, 0.45);
+  cursor: grab;
+  font-size: 12px;
+  letter-spacing: -1px;
+  padding: 0 2px;
+}
+.blk-collapse {
+  background: transparent;
+  border: none;
+  color: var(--prisma-muted);
+  cursor: pointer;
+  font-size: 12px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.blk-collapse:hover { color: #f8fafc; }
+.blk-op {
+  font-family: var(--prisma-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: color-mix(in srgb, var(--cblock-accent, #38bdf8) 30%, #0f172a);
+  border: 1px solid color-mix(in srgb, var(--cblock-accent, #38bdf8) 55%, transparent);
+  padding: 2px 7px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.blk-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+.blk-sep {
+  font-family: var(--prisma-mono);
+  font-size: 11.5px;
+  color: var(--prisma-muted);
+}
+.blk-pill {
+  background: #0b0f19;
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-family: var(--prisma-mono);
+  font-size: 11.5px;
+  cursor: text;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.blk-pill:hover { border-color: #38bdf8; }
+.blk-pill.pill-ident { color: #93c5fd; }
+.blk-pill.pill-type { color: #67e8f9; }
+.blk-pill.pill-cond { color: #c4b5fd; }
+.blk-inline-input {
+  background: #020617;
+  color: #f8fafc;
+  border: 1px solid #38bdf8;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-family: var(--prisma-mono);
+  font-size: 11.5px;
+  outline: none;
+}
+.blk-chip {
+  font-family: var(--prisma-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+.blk-chip.chip-inv { color: #7dd3fc; }
+.blk-chip.chip-dec { color: #d8b4fe; }
+.blk-collapsed-pill {
+  font-family: var(--prisma-mono);
+  font-size: 11px;
+  color: var(--prisma-muted);
+  background: rgba(148, 163, 184, 0.12);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+.blk-actions {
+  display: inline-flex;
+  gap: 3px;
+  opacity: 0.25;
+  transition: opacity 0.12s;
+  margin-left: auto;
+}
+.cblock:hover > .cblock-head > .blk-actions,
+.cblock.selected > .cblock-head > .blk-actions,
+.cblock-head:focus-within > .blk-actions {
+  opacity: 1;
+}
+.blk-act {
+  background: #0b0f19;
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 10.5px;
+  font-family: var(--prisma-mono);
+  cursor: pointer;
+}
+.blk-act:hover:not(:disabled) { border-color: #38bdf8; color: #fff; }
+.blk-act.danger:hover { border-color: #f43f5e; color: #fda4af; }
+.blk-act:disabled { opacity: 0.35; cursor: default; }
+
+.cblock-branch-label {
+  font-family: var(--prisma-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #a5b4fc;
+  padding: 3px 12px 2px;
+  background: rgba(99, 102, 241, 0.08);
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.cblock-branch-label.branch-else { color: #f9a8d4; background: rgba(236, 72, 153, 0.07); }
+.cblock-branch-label.branch-arm { color: #d8b4fe; background: rgba(168, 85, 247, 0.08); }
+.cblock-rail {
+  margin-left: 16px;
+  padding: 4px 10px 6px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--cblock-accent, #6366f1) 65%, transparent);
+  background: color-mix(in srgb, var(--cblock-accent, #6366f1) 4%, transparent);
+}
+.cblock-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cblock-foot {
+  height: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  background: color-mix(in srgb, var(--cblock-accent, #6366f1) 10%, transparent);
+  border-bottom-right-radius: 8px;
+}
+.drop-slot {
+  height: 7px;
+  border-radius: 4px;
+  transition: height 0.1s, background 0.1s;
+}
+.drop-slot.active {
+  height: 12px;
+  background: rgba(56, 189, 248, 0.35);
+  box-shadow: inset 0 0 0 1.5px #38bdf8;
+}
+.scope-add-row {
+  padding: 4px 0 2px;
+}
+.scope-add-btn {
+  background: transparent;
+  color: var(--prisma-muted);
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.scope-add-btn:hover {
+  color: #e2e8f0;
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+}
+.block-diag-banner {
+  margin: 0 10px 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(244, 63, 94, 0.15);
+  border: 1px solid rgba(244, 63, 94, 0.4);
+  color: #fecdd3;
+  font-size: 11.5px;
+  font-family: var(--prisma-mono);
+}
+
+/* Adaptive Inspector Styles */
+.insp-section { display: flex; flex-direction: column; gap: 10px; }
+.insp-empty { font-size: 12.5px; color: var(--prisma-muted); line-height: 1.5; }
+.insp-badge-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.insp-pill {
+  font-family: var(--prisma-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pill-c, #6366f1) 22%, transparent);
+  color: #f8fafc;
+  border: 1px solid color-mix(in srgb, var(--pill-c, #6366f1) 50%, transparent);
+}
+.insp-id { font-family: var(--prisma-mono); font-size: 11px; color: var(--prisma-muted); overflow: hidden; text-overflow: ellipsis; }
+.insp-route { font-family: var(--prisma-mono); font-size: 12px; color: #e2e8f0; padding: 6px 8px; background: #0b0f19; border-radius: 6px; border: 1px solid var(--prisma-border); }
+.insp-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--prisma-muted); }
+.insp-field input, .insp-field select, .insp-field textarea, .insp-kv-row input, .insp-list-row input, .insp-inline-add select {
+  background: #0b0f19;
+  color: #f8fafc;
+  border: 1px solid var(--prisma-border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-family: var(--prisma-mono);
+  width: 100%;
+  min-width: 0;
+}
+.insp-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.insp-checkbox { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--prisma-text); cursor: pointer; }
+.insp-subhead { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--prisma-muted); margin-top: 2px; }
+.insp-list { display: flex; flex-direction: column; gap: 5px; }
+.insp-list-row { display: flex; align-items: center; gap: 5px; }
+.insp-kv-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 5px; align-items: center; }
+.insp-inline-add { display: flex; gap: 6px; }
+.insp-effects-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+.insp-eff-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--prisma-border); font-family: var(--prisma-mono); font-size: 11px; color: var(--prisma-muted); cursor: pointer; }
+.insp-eff-chip.on { border-color: #f59e0b; color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
+.insp-eff-chip input { display: none; }
+.insp-btn-row { display: flex; gap: 6px; margin-top: 4px; }
+.insp-btn { flex: 1; background: var(--prisma-surface-2); color: var(--prisma-text); border: 1px solid var(--prisma-border); border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.insp-btn.primary { background: var(--prisma-lens-accent, #6366f1); border-color: transparent; color: #fff; }
+.insp-btn.danger { border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+.insp-mini-btn { background: var(--prisma-surface-2); color: var(--prisma-text); border: 1px solid var(--prisma-border); border-radius: 5px; padding: 2px 7px; font-size: 11px; cursor: pointer; }
+.insp-mini-btn.danger { color: #fda4af; border-color: rgba(244, 63, 94, 0.4); }
+.insp-mono { font-family: var(--prisma-mono); font-size: 12px; color: #e2e8f0; flex: 1; }
+.insp-muted, .insp-hint { font-size: 11.5px; color: var(--prisma-muted); margin: 0; }
+.insp-diag-box { padding: 7px 9px; border-radius: 6px; background: rgba(244, 63, 94, 0.15); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3; font-size: 11.5px; font-family: var(--prisma-mono); }
+
+/* Floating Context Menu & Quick-Add Popover */
+.prisma-float-menu {
+  position: absolute;
+  z-index: 60;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 10px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.ctx-menu { min-width: 210px; padding: 5px; display: flex; flex-direction: column; gap: 2px; }
+.ctx-sep { height: 1px; background: rgba(148, 163, 184, 0.18); margin: 3px 4px; }
+.ctx-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  width: 100%; background: transparent; border: none; color: #e2e8f0;
+  padding: 6px 9px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: left;
+}
+.ctx-item:hover:not(:disabled) { background: rgba(99, 102, 241, 0.25); color: #fff; }
+.ctx-item.danger { color: #fda4af; }
+.ctx-item:disabled { opacity: 0.4; cursor: default; }
+.ctx-label { display: inline-flex; align-items: center; gap: 7px; }
+.ctx-kbd { font-family: var(--prisma-mono); font-size: 10.5px; color: var(--prisma-muted); }
+
+.quick-add-pop { width: 268px; display: flex; flex-direction: column; }
+.qa-head { padding: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); }
+.qa-search {
+  width: 100%; background: #020617; color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 7px;
+  padding: 6px 9px; font-size: 12.5px; outline: none;
+}
+.qa-search:focus { border-color: #38bdf8; }
+.qa-list { max-height: 260px; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 2px; }
+.qa-item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  background: transparent; border: none; color: #e2e8f0; padding: 7px 9px;
+  border-radius: 7px; text-align: left; cursor: pointer;
+}
+.qa-item.active, .qa-item:hover { background: rgba(99, 102, 241, 0.25); color: #fff; }
+.qa-dot { width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; }
+.qa-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.qa-name { font-size: 12.5px; font-weight: 600; }
+.qa-desc { font-size: 11px; color: var(--prisma-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qa-empty { padding: 14px; text-align: center; color: var(--prisma-muted); font-size: 12px; }
+
 @media (max-width: 720px) {
   .shell {
     grid-template-columns: 1fr 0px;
@@ -579,8 +1104,16 @@ export class PrismaCanvas extends HTMLElement {
     this._graph = new PrismaGraph(SAMPLE_DATASETS['lithos-pep']);
     this._scopeId = null;
     this._selectedNodeId = null;
+    this._selectedNodeIds = new Set();
     this._selectedEdgeId = null;
+    this._selectedBlockId = null;
     this._pendingWire = null;
+    this._wireDrag = null;
+    this._toolMode = 'select';
+    this._spaceDown = false;
+    this._marqueeState = null;
+    this._clipboard = null;
+    this._diagnostics = [];
     this._zoom = 1;
     this._panX = 24;
     this._panY = 20;
@@ -649,6 +1182,317 @@ export class PrismaCanvas extends HTMLElement {
 
   get scopeId() {
     return this._scopeId;
+  }
+
+  get selectedNodeIds() {
+    return new Set(this._selectedNodeIds);
+  }
+
+  get selectedEdgeId() {
+    return this._selectedEdgeId;
+  }
+
+  get selectedBlockId() {
+    return this._selectedBlockId;
+  }
+
+  get toolMode() {
+    return this._toolMode;
+  }
+
+  get diagnostics() {
+    return this._diagnostics;
+  }
+
+  setDiagnostics(diags = []) {
+    this._diagnostics = Array.isArray(diags) ? diags : [];
+    this._render();
+  }
+
+  setToolMode(mode) {
+    this._toolMode = mode === 'pan' ? 'pan' : 'select';
+    this._render();
+  }
+
+  selectAll() {
+    const nodes = this._graph.getChildren(this._scopeId);
+    this._selectedNodeIds = new Set(nodes.map((n) => n.id));
+    this._selectedNodeId = nodes[0]?.id ?? null;
+    this._selectedEdgeId = null;
+    this._render();
+    this._emitSelection();
+  }
+
+  clearSelection() {
+    this._selectedNodeIds.clear();
+    this._selectedNodeId = null;
+    this._selectedEdgeId = null;
+    this._selectedBlockId = null;
+    this._pendingWire = null;
+    this._render();
+    this._emitSelection();
+  }
+
+  _emitSelection() {
+    const primary = this._selectedNodeId ? this._graph.getNode(this._selectedNodeId) : null;
+    this._emit('prisma-select', {
+      nodeId: this._selectedNodeId,
+      nodeIds: Array.from(this._selectedNodeIds),
+      node: primary,
+      edgeId: this._selectedEdgeId,
+      blockId: this._selectedBlockId,
+      scopeId: this._scopeId,
+      level: this._graph.getScopeLevel(this._scopeId),
+    });
+  }
+
+  _screenToGraph(clientX, clientY) {
+    const vp = this.shadowRoot?.querySelector('.viewport');
+    if (!vp) return { x: 96, y: 84 };
+    const rect = vp.getBoundingClientRect();
+    return {
+      x: Math.round((clientX - rect.left - this._panX) / this._zoom),
+      y: Math.round((clientY - rect.top - this._panY) / this._zoom),
+    };
+  }
+
+  _snapGrid(val, bypass = false) {
+    if (bypass) return Math.round(val);
+    return Math.round(val / 16) * 16;
+  }
+
+  _creatableKindsForCurrentScope() {
+    const lens = getLens(this._graph.lens);
+    const lvl = this._graph.getScopeLevel(this._scopeId);
+    const out = [];
+    for (const [kind, meta] of Object.entries(lens.nodeKinds || {})) {
+      if (!meta.canCreate) continue;
+      if (meta.level !== undefined && meta.level !== lvl) continue;
+      out.push({ kind, label: meta.label, color: meta.color, icon: meta.icon, desc: `Create ${meta.label}` });
+    }
+    if (out.length === 0) {
+      for (const [kind, meta] of Object.entries(lens.nodeKinds || {})) {
+        if (meta.canCreate) out.push({ kind, label: meta.label, color: meta.color, icon: meta.icon, desc: `Create ${meta.label}` });
+      }
+    }
+    return out;
+  }
+
+  addNodeOfKind(kind, pos = null) {
+    if (this._readonly) return null;
+    const lens = getLens(this._graph.lens);
+    const lvl = this._graph.getScopeLevel(this._scopeId);
+    const template = lens.createNodeForKind(kind, this._scopeId, lvl);
+    const existing = this._graph.getChildren(this._scopeId);
+    const prefix = kind === 'module' ? 'mod' : kind === 'function' ? 'fn' : kind || 'n';
+    const baseScope = this._scopeId ? `${this._scopeId}::` : '';
+    let id = `${baseScope}${prefix}:${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+    while (this._graph.nodes.has(id)) {
+      id += '_1';
+    }
+    const x = pos ? this._snapGrid(pos.x) : 96 + (existing.length % 4) * 272;
+    const y = pos ? this._snapGrid(pos.y) : 80 + Math.floor(existing.length / 4) * 148;
+    const created = this._graph.addNode({ ...template, id, parentId: this._scopeId, level: lvl, x, y });
+    this._selectedNodeIds = new Set([id]);
+    this._selectedNodeId = id;
+    this._selectedEdgeId = null;
+    this._render();
+    this._emitSelection();
+    this._emit('prisma-change', { reason: 'addNode', nodeId: id, revision: this._graph.revision, graph: this.exportGraph() });
+    return created;
+  }
+
+  addBlockOfKind(op, target = { parentBlockId: null, slot: 'root', index: -1 }) {
+    if (this._readonly || !this._isBlocklyScope() || !this._scopeId) return null;
+    const blk = createBlockTemplate(op);
+    const inserted = this._graph.insertBlock(this._scopeId, blk, target);
+    this._selectedBlockId = inserted.id;
+    this._render();
+    this._emitSelection();
+    this._emit('prisma-change', { reason: 'insertBlock', blockId: inserted.id, revision: this._graph.revision, graph: this.exportGraph() });
+    return inserted;
+  }
+
+  duplicateSelection() {
+    if (this._readonly) return;
+    if (this._isBlocklyScope() && this._selectedBlockId && this._scopeId) {
+      const copy = this._graph.duplicateBlock(this._scopeId, this._selectedBlockId);
+      if (copy) {
+        this._selectedBlockId = copy.id;
+        this._render();
+        this._emitSelection();
+        this._emit('prisma-change', { reason: 'duplicateBlock', blockId: copy.id, revision: this._graph.revision, graph: this.exportGraph() });
+      }
+      return;
+    }
+    const ids = Array.from(this._selectedNodeIds);
+    if (ids.length === 0) return;
+    const dup = this._graph.duplicateNodes(ids, { offsetX: 32, offsetY: 32 });
+    if (dup.nodes.length > 0) {
+      this._selectedNodeIds = new Set(dup.nodes.map((n) => n.id));
+      this._selectedNodeId = dup.nodes[0].id;
+      this._render();
+      this._emitSelection();
+      this._emit('prisma-change', { reason: 'duplicateNodes', revision: this._graph.revision, graph: this.exportGraph() });
+    }
+  }
+
+  deleteSelection() {
+    if (this._readonly) return;
+    if (this._isBlocklyScope() && this._selectedBlockId && this._scopeId) {
+      if (this._graph.removeBlock(this._scopeId, this._selectedBlockId)) {
+        this._selectedBlockId = null;
+        this._render();
+        this._emitSelection();
+        this._emit('prisma-change', { reason: 'removeBlock', revision: this._graph.revision, graph: this.exportGraph() });
+      }
+      return;
+    }
+    if (this._selectedEdgeId) {
+      const eid = this._selectedEdgeId;
+      if (this._graph.removeEdge(eid)) {
+        this._selectedEdgeId = null;
+        this._render();
+        this._emitSelection();
+        this._emit('prisma-change', { reason: 'removeEdge', edgeId: eid, revision: this._graph.revision, graph: this.exportGraph() });
+      }
+      return;
+    }
+    const ids = Array.from(this._selectedNodeIds);
+    if (ids.length > 0 && this._graph.removeNodes(ids) > 0) {
+      this._selectedNodeIds.clear();
+      this._selectedNodeId = null;
+      this._render();
+      this._emitSelection();
+      this._emit('prisma-change', { reason: 'removeNodes', revision: this._graph.revision, graph: this.exportGraph() });
+    }
+  }
+
+  copySelection() {
+    const ids = Array.from(this._selectedNodeIds);
+    if (ids.length > 0) {
+      this._clipboard = { kind: 'nodes', ids };
+    }
+  }
+
+  pasteSelection() {
+    if (this._readonly || !this._clipboard || this._clipboard.kind !== 'nodes') return;
+    const dup = this._graph.duplicateNodes(this._clipboard.ids, { offsetX: 40, offsetY: 40 });
+    if (dup.nodes.length > 0) {
+      this._selectedNodeIds = new Set(dup.nodes.map((n) => n.id));
+      this._selectedNodeId = dup.nodes[0].id;
+      this._render();
+      this._emitSelection();
+      this._emit('prisma-change', { reason: 'pasteNodes', revision: this._graph.revision, graph: this.exportGraph() });
+    }
+  }
+
+  startInlineRename(nodeId) {
+    if (this._readonly || !nodeId) return;
+    const card = this.shadowRoot?.querySelector(`.node-card[data-node-id="${CSS.escape(nodeId)}"]`);
+    const titleEl = card?.querySelector('.node-title');
+    const node = this._graph.getNode(nodeId);
+    if (!titleEl || !node) return;
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'node-title-input';
+    input.value = node.title;
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let done = false;
+    const commit = () => {
+      if (done) return;
+      done = true;
+      const next = input.value.trim();
+      if (next && next !== node.title) {
+        const patch = { title: next };
+        if (node.kind === 'function') patch.props = { symbolId: `fn:${next}` };
+        else if (node.kind === 'struct' || node.kind === 'enum') patch.props = { _dirty: true };
+        this._graph.updateNode(nodeId, patch);
+        this._emit('prisma-change', { reason: 'renameNode', nodeId, revision: this._graph.revision, graph: this.exportGraph() });
+      }
+      this._render();
+    };
+    input.addEventListener('pointerdown', (e) => e.stopPropagation());
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { done = true; this._render(); }
+    });
+    input.addEventListener('blur', commit);
+  }
+
+  openQuickAdd(clientPos = null, { connectFrom = null, blockTarget = null } = {}) {
+    if (this._readonly) return;
+    const vp = this.shadowRoot?.querySelector('.viewport');
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const cx = clientPos ? clientPos.x : rect.left + rect.width / 2 - 120;
+    const cy = clientPos ? clientPos.y : rect.top + 80;
+
+    if (this._isBlocklyScope() || blockTarget) {
+      const items = BLOCK_PALETTE.flatMap((g) =>
+        g.items.map((it) => ({ ...it, label: `${it.op} — ${it.label}` }))
+      );
+      showQuickAddPopover(this.shadowRoot, vp, {
+        clientX: cx,
+        clientY: cy,
+        title: 'Add statement block',
+        items,
+        onPick: (picked) => {
+          this.addBlockOfKind(picked.op, blockTarget || { parentBlockId: null, slot: 'root', index: -1 });
+        },
+      });
+      return;
+    }
+
+    const items = this._creatableKindsForCurrentScope();
+    const graphPos = clientPos ? this._screenToGraph(cx, cy) : null;
+    showQuickAddPopover(this.shadowRoot, vp, {
+      clientX: cx,
+      clientY: cy,
+      title: connectFrom ? 'Create & connect node' : 'Add node to canvas',
+      items,
+      onPick: (picked) => {
+        const created = this.addNodeOfKind(picked.kind, graphPos);
+        if (created && connectFrom) {
+          const targetPort = created.inputs?.[0]?.id || 'in';
+          this._tryConnectPorts(connectFrom.nodeId, connectFrom.portId, created.id, targetPort);
+        }
+      },
+    });
+  }
+
+  _tryConnectPorts(srcNodeId, srcPortId, dstNodeId, dstPortId) {
+    if (srcNodeId === dstNodeId) return { ok: false, reason: 'Cannot connect node to itself' };
+    const lvl = this._graph.getScopeLevel(this._scopeId);
+    if (lvl === 0 && this._graph.lens === 'telos-workspace' && this._graph.wouldCreateCycle(srcNodeId, dstNodeId)) {
+      return { ok: false, reason: 'Circular module import rejected' };
+    }
+    try {
+      const dst = this._graph.getNode(dstNodeId);
+      const src = this._graph.getNode(srcNodeId);
+      const kind = lvl === 0 && this._graph.lens === 'telos-workspace' ? 'import' : lvl === 1 ? 'call' : 'flow';
+      const label = kind === 'import' ? `import as ${src?.title || srcNodeId}` : kind === 'call' ? 'calls' : 'link';
+      const edge = this._graph.addEdge({
+        id: `e_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`,
+        source: srcNodeId,
+        sourcePort: srcPortId,
+        target: dstNodeId,
+        targetPort: dstPortId,
+        label,
+        kind,
+      });
+      this._render();
+      this._emit('prisma-connect', { edge, target: dst });
+      this._emit('prisma-change', { reason: 'addEdge', edge, revision: this._graph.revision, graph: this.exportGraph() });
+      return { ok: true, edge };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
   }
 
   highlightNode(nodeId, durationMs = 1500) {
@@ -791,10 +1635,13 @@ export class PrismaCanvas extends HTMLElement {
     }
     this._scopeId = null;
     this._selectedNodeId = null;
+    this._selectedNodeIds.clear();
     this._selectedEdgeId = null;
+    this._selectedBlockId = null;
     this._pendingWire = null;
     this._render();
     this.zoomToFit();
+    this._emitSelection();
     if (!silent) {
       this._emit('prisma-lens-change', { lens: resolved.id, lensMeta: resolved });
     }
@@ -809,10 +1656,13 @@ export class PrismaCanvas extends HTMLElement {
       this._scopeId = nodeId;
     }
     this._selectedNodeId = null;
+    this._selectedNodeIds.clear();
     this._selectedEdgeId = null;
+    this._selectedBlockId = null;
     this._pendingWire = null;
     this._render();
     this.zoomToFit();
+    this._emitSelection();
     this._emit('prisma-drill', {
       scopeId: this._scopeId,
       level: this._graph.getScopeLevel(this._scopeId),
@@ -879,7 +1729,10 @@ export class PrismaCanvas extends HTMLElement {
     const scopeNode = this._currentScopeNode();
     if (!scopeNode) return false;
     const hasChildNodes = this._graph.hasChildren(scopeNode.id);
-    return !hasChildNodes && Array.isArray(scopeNode.blocks) && scopeNode.blocks.length > 0;
+    if (hasChildNodes) return false;
+    if (Array.isArray(scopeNode.blocks) && scopeNode.blocks.length > 0) return true;
+    const lvl = this._graph.getScopeLevel(this._scopeId);
+    return lvl >= 2 || ['function', 'rule', 'handler'].includes(scopeNode.kind);
   }
 
   _applyTransform() {
@@ -898,32 +1751,273 @@ export class PrismaCanvas extends HTMLElement {
       if (this._dragState) {
         const dx = (e.clientX - this._dragState.startX) / this._zoom;
         const dy = (e.clientY - this._dragState.startY) / this._zoom;
-        this._graph.moveNode(this._dragState.nodeId, this._dragState.origX + dx, this._dragState.origY + dy);
-        this._dragState.moved = true;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this._dragState.moved = true;
+        for (const item of this._dragState.items) {
+          const nx = this._snapGrid(item.origX + dx, e.altKey);
+          const ny = this._snapGrid(item.origY + dy, e.altKey);
+          this._graph.moveNode(item.id, nx, ny, { recordHistory: false });
+        }
         this._updateCanvasGeometry();
+      } else if (this._wireDrag) {
+        this._updateWireDragPreview(e);
+      } else if (this._marqueeState) {
+        this._updateMarquee(e);
       } else if (this._panState) {
         this._panX = this._panState.origPanX + (e.clientX - this._panState.startX);
         this._panY = this._panState.origPanY + (e.clientY - this._panState.startY);
         this._applyTransform();
       }
     };
-    this._onPointerUp = () => {
-      if (this._dragState?.moved) {
-        this._emit('prisma-change', { reason: 'moveNode', nodeId: this._dragState.nodeId, graph: this.exportGraph() });
+    this._onPointerUp = (e) => {
+      if (this._dragState) {
+        if (this._dragState.moved) {
+          const finalPos = this._dragState.items.map((it) => {
+            const cur = this._graph.getNode(it.id);
+            return { id: it.id, x: cur?.x ?? it.origX, y: cur?.y ?? it.origY };
+          });
+          for (const it of this._dragState.items) {
+            this._graph.moveNode(it.id, it.origX, it.origY, { recordHistory: false });
+          }
+          this._graph.moveNodes(finalPos, { recordHistory: true });
+          this._emit('prisma-change', { reason: 'moveNodes', revision: this._graph.revision, graph: this.exportGraph() });
+        }
+        this._dragState = null;
       }
-      this._dragState = null;
+      if (this._wireDrag) {
+        this._finishWireDrag(e);
+      }
+      if (this._marqueeState) {
+        this._finishMarquee();
+      }
       if (this._panState) {
         this._panState = null;
         this.shadowRoot?.querySelector('.viewport')?.classList.remove('panning');
       }
     };
+    this._onKeyDown = (e) => {
+      if (e.code === 'Space') this._spaceDown = true;
+      const active = this.shadowRoot?.activeElement || document.activeElement;
+      if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+      if (!this.isConnected) return;
+      if (document.querySelector('dialog[open]')) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (this._graph.undo()) {
+          e.preventDefault();
+          this._render();
+          this._emitSelection();
+          this._emit('prisma-change', { reason: 'undo', revision: this._graph.revision, graph: this.exportGraph() });
+        }
+      } else if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        if (this._graph.redo()) {
+          e.preventDefault();
+          this._render();
+          this._emitSelection();
+          this._emit('prisma-change', { reason: 'redo', revision: this._graph.revision, graph: this.exportGraph() });
+        }
+      } else if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        this.openQuickAdd();
+      } else if (mod && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        this.duplicateSelection();
+      } else if (mod && e.key.toLowerCase() === 'c') {
+        if (this._selectedNodeIds.size > 0) this.copySelection();
+      } else if (mod && e.key.toLowerCase() === 'v') {
+        if (this._clipboard) {
+          e.preventDefault();
+          this.pasteSelection();
+        }
+      } else if (mod && e.key.toLowerCase() === 'a' && !this._isBlocklyScope()) {
+        if (this.shadowRoot?.activeElement) {
+          e.preventDefault();
+          this.selectAll();
+        }
+      } else if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (this._selectedNodeIds.size > 0 || this._selectedEdgeId || this._selectedBlockId) {
+          e.preventDefault();
+          this.deleteSelection();
+        }
+      } else if (!mod && e.key === 'F2' && this._selectedNodeId && !this._isBlocklyScope()) {
+        e.preventDefault();
+        this.startInlineRename(this._selectedNodeId);
+      } else if (!mod && e.key === 'Enter' && this._selectedNodeId && !this._isBlocklyScope()) {
+        if (this._graph.canDrillInto(this._selectedNodeId)) {
+          e.preventDefault();
+          this.drillInto(this._selectedNodeId);
+        }
+      } else if (!mod && e.key === 'Escape') {
+        closeFloatingMenus(this.shadowRoot);
+        if (this._pendingWire) {
+          this._pendingWire = null;
+          this._render();
+        } else if (this._selectedNodeIds.size > 0 || this._selectedEdgeId || this._selectedBlockId) {
+          this.clearSelection();
+        } else if (this._scopeId) {
+          this.zoomUp();
+        }
+      } else if (!mod && e.key.toLowerCase() === 'v' && !this._isBlocklyScope()) {
+        this.setToolMode('select');
+      } else if (!mod && e.key.toLowerCase() === 'h' && !this._isBlocklyScope()) {
+        this.setToolMode('pan');
+      } else if (!mod && e.key.toLowerCase() === 'f' && !this._isBlocklyScope()) {
+        this.zoomToFit();
+      } else if (!mod && e.key.toLowerCase() === 'l' && !this._isBlocklyScope()) {
+        this._graph.autoLayout(this._scopeId);
+        this._render();
+        this.zoomToFit();
+        this._emit('prisma-change', { reason: 'autoLayout', revision: this._graph.revision, graph: this.exportGraph() });
+      }
+    };
+    this._onKeyUp = (e) => {
+      if (e.code === 'Space') this._spaceDown = false;
+    };
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
   }
 
   _unbindGlobalListeners() {
     if (this._onPointerMove) window.removeEventListener('pointermove', this._onPointerMove);
     if (this._onPointerUp) window.removeEventListener('pointerup', this._onPointerUp);
+    if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+    if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+  }
+
+  _updateWireDragPreview(e) {
+    const wd = this._wireDrag;
+    const svg = this.shadowRoot?.querySelector('.edges-layer');
+    const vp = this.shadowRoot?.querySelector('.viewport');
+    if (!wd || !svg || !vp) return;
+
+    const pt = this._screenToGraph(e.clientX, e.clientY);
+    let targetX = pt.x;
+    let targetY = pt.y;
+    let snapped = null;
+    let invalidReason = '';
+
+    this.shadowRoot.querySelectorAll('.port.snap-valid, .port.snap-invalid').forEach((el) => {
+      el.classList.remove('snap-valid', 'snap-invalid');
+    });
+    const scopeNodes = this._graph.getChildren(this._scopeId);
+    let bestDist = 28 / Math.max(0.4, this._zoom);
+    for (const n of scopeNodes) {
+      for (const p of n.inputs || []) {
+        const pos = this._portPosition(n, 'in', p.id);
+        const d = Math.hypot(pos.x - pt.x, pos.y - pt.y);
+        if (d < bestDist) {
+          bestDist = d;
+          snapped = { nodeId: n.id, portId: p.id, x: pos.x, y: pos.y };
+        }
+      }
+    }
+    if (snapped) {
+      targetX = snapped.x;
+      targetY = snapped.y;
+      const lvl = this._graph.getScopeLevel(this._scopeId);
+      if (snapped.nodeId === wd.nodeId) invalidReason = 'Self-loop not allowed';
+      else if (lvl === 0 && this._graph.lens === 'telos-workspace' && this._graph.wouldCreateCycle(wd.nodeId, snapped.nodeId)) {
+        invalidReason = 'Circular module import';
+      }
+      const pEl = this.shadowRoot.querySelector(
+        `.port[data-port-dir="in"][data-port-node="${CSS.escape(snapped.nodeId)}"][data-port-id="${CSS.escape(snapped.portId)}"]`
+      );
+      if (pEl) pEl.classList.add(invalidReason ? 'snap-invalid' : 'snap-valid');
+    }
+    wd.snapped = snapped;
+    wd.invalidReason = invalidReason;
+
+    let pathEl = svg.querySelector('.wire-preview');
+    if (!pathEl) {
+      pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      pathEl.setAttribute('class', 'wire-preview');
+      svg.appendChild(pathEl);
+    }
+    pathEl.setAttribute('class', invalidReason ? 'wire-preview invalid' : 'wire-preview');
+    const dx = Math.max(48, Math.abs(targetX - wd.startGraphX) * 0.45);
+    pathEl.setAttribute(
+      'd',
+      `M ${wd.startGraphX} ${wd.startGraphY} C ${wd.startGraphX + dx} ${wd.startGraphY}, ${targetX - dx} ${targetY}, ${targetX} ${targetY}`
+    );
+
+    let tip = vp.querySelector('.wire-tooltip');
+    if (invalidReason) {
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.className = 'wire-tooltip';
+        vp.appendChild(tip);
+      }
+      const vpRect = vp.getBoundingClientRect();
+      tip.textContent = invalidReason;
+      tip.style.left = `${e.clientX - vpRect.left + 12}px`;
+      tip.style.top = `${e.clientY - vpRect.top - 28}px`;
+    } else if (tip) {
+      tip.remove();
+    }
+  }
+
+  _finishWireDrag(e) {
+    const wd = this._wireDrag;
+    this._wireDrag = null;
+    this.shadowRoot?.querySelector('.wire-preview')?.remove();
+    this.shadowRoot?.querySelector('.wire-tooltip')?.remove();
+    this.shadowRoot?.querySelectorAll('.port.snap-valid, .port.snap-invalid').forEach((el) => {
+      el.classList.remove('snap-valid', 'snap-invalid');
+    });
+    if (!wd) return;
+    if (wd.snapped && !wd.invalidReason) {
+      this._tryConnectPorts(wd.nodeId, wd.portId, wd.snapped.nodeId, wd.snapped.portId);
+      return;
+    }
+    if (Math.hypot(e.clientX - wd.startClientX, e.clientY - wd.startClientY) > 28 && !wd.invalidReason) {
+      this.openQuickAdd({ x: e.clientX, y: e.clientY }, { connectFrom: { nodeId: wd.nodeId, portId: wd.portId } });
+    }
+  }
+
+  _updateMarquee(e) {
+    const ms = this._marqueeState;
+    const vp = this.shadowRoot?.querySelector('.viewport');
+    if (!ms || !vp) return;
+    const vpRect = vp.getBoundingClientRect();
+    const x1 = Math.min(ms.startClientX, e.clientX) - vpRect.left;
+    const y1 = Math.min(ms.startClientY, e.clientY) - vpRect.top;
+    const w = Math.abs(e.clientX - ms.startClientX);
+    const h = Math.abs(e.clientY - ms.startClientY);
+    ms.rect = { x1, y1, x2: x1 + w, y2: y1 + h };
+    if (!ms.el) {
+      ms.el = document.createElement('div');
+      ms.el.className = 'marquee-box';
+      vp.appendChild(ms.el);
+    }
+    ms.el.style.left = `${x1}px`;
+    ms.el.style.top = `${y1}px`;
+    ms.el.style.width = `${w}px`;
+    ms.el.style.height = `${h}px`;
+  }
+
+  _finishMarquee() {
+    const ms = this._marqueeState;
+    this._marqueeState = null;
+    if (ms?.el) ms.el.remove();
+    if (!ms?.rect || (ms.rect.x2 - ms.rect.x1 < 6 && ms.rect.y2 - ms.rect.y1 < 6)) return;
+
+    const gx1 = (ms.rect.x1 - this._panX) / this._zoom;
+    const gy1 = (ms.rect.y1 - this._panY) / this._zoom;
+    const gx2 = (ms.rect.x2 - this._panX) / this._zoom;
+    const gy2 = (ms.rect.y2 - this._panY) / this._zoom;
+
+    const next = ms.additive ? new Set(this._selectedNodeIds) : new Set();
+    for (const n of this._graph.getChildren(this._scopeId)) {
+      const overlaps = n.x + n.width >= gx1 && n.x <= gx2 && n.y + n.height >= gy1 && n.y <= gy2;
+      if (overlaps) next.add(n.id);
+    }
+    this._selectedNodeIds = next;
+    this._selectedNodeId = Array.from(next)[0] ?? null;
+    this._selectedEdgeId = null;
+    this._render();
+    this._emitSelection();
   }
 
   _portPosition(node, dir, portId) {
@@ -1179,111 +2273,24 @@ export class PrismaCanvas extends HTMLElement {
   }
 
   _renderBlocklyView(scopeNode, lens) {
-    const blocksHtml = scopeNode.blocks
-      .map((blk, idx) => {
-        const depth = Number.isInteger(blk.depth) && blk.depth > 0 ? Math.min(blk.depth, 6) : 0;
-        const argsHtml = (blk.args || [])
-          .map((arg, aIdx) => {
-            const text = String(arg);
-            if (this._readonly) {
-              return `<span class="ast-arg-chip">${this._esc(text)}</span>`;
-            }
-            const wideStyle = text.length > 42 ? ' style="flex:1 1 320px;"' : '';
-            return `<input class="ast-arg-input"${wideStyle} size="${Math.max(12, Math.min(84, text.length + 2))}" data-block-arg="${idx}:${aIdx}" value="${this._esc(text)}" />`;
-          })
-          .join('');
-        return `
-      <div class="ast-block" style="--blk-color: ${this._esc(blk.color || lens.accent)}; --blk-depth: ${depth}" data-depth="${depth}" data-block-idx="${idx}">
-        <span class="ast-op">${this._esc(blk.op)}</span>
-        ${argsHtml}
-      </div>`;
-      })
-      .join('');
-
-    const statusTone = scopeNode.status === 'proving' ? ' tone-proving' : '';
-    const badgesHtml = (scopeNode.badges || [])
-      .map((b) => `<span class="badge">${this._esc(b)}</span>`)
-      .join('');
-
-    return `
-      <div class="blockly-view">
-        <div class="blockly-header">
-          <div style="min-width:0;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span style="font-weight:700;font-size:15px;">${this._esc(scopeNode.title)}</span>
-              ${scopeNode.status ? `<span class="node-status${statusTone}">${this._esc(scopeNode.status)}</span>` : ''}
-            </div>
-            <div style="font-family:var(--prisma-mono);font-size:12px;color:var(--prisma-muted);margin-top:4px;word-break:break-word;">${this._esc(scopeNode.subtitle || 'Structured Level-2 Blockly AST')}</div>
-            ${badgesHtml ? `<div class="badge-row" style="margin-top:6px;">${badgesHtml}</div>` : ''}
-          </div>
-          <div style="display:flex;gap:8px;flex-shrink:0;">
-            ${!this._readonly ? `<button class="btn" data-action="add-block">+ Add Block</button>` : ''}
-            <button class="btn btn-primary" data-action="zoom-up">↑ Back to Flow</button>
-          </div>
-        </div>
-        <div class="blockly-stack">${blocksHtml}</div>
-      </div>`;
+    return renderBlocklyEditorHtml({
+      scopeNode,
+      lens,
+      selectedBlockId: this._selectedBlockId,
+      diagnostics: this._diagnostics,
+    });
   }
 
   _renderInspector(lens) {
-    const node = this._selectedNodeId ? this._graph.getNode(this._selectedNodeId) : this._currentScopeNode();
-    if (!node) {
-      return `
-        <h3>Inspector</h3>
-        <div class="empty-inspector">
-          Click any node to inspect or edit properties.<br/><br/>
-          <strong>Double-click</strong> a group, module, or rule to semantically zoom into its internal flow or Blockly AST.<br/><br/>
-          Click an <strong>output port</strong> (right dot) then an <strong>input port</strong> (left dot) to wire a new edge.
-        </div>`;
-    }
-
-    const kindMeta = lens.nodeKinds[node.kind] || { label: node.kind, color: lens.accent };
-    const fieldsHtml = (lens.inspectorFields || [])
-      .map((f) => {
-        const val = node.props?.[f.key] ?? '';
-        if (f.type === 'select') {
-          return `<div class="field">
-            <label>${this._esc(f.label)}</label>
-            <select data-prop-key="${this._esc(f.key)}" ${this._readonly ? 'disabled' : ''}>
-              ${f.options
-                .map((opt) => `<option value="${this._esc(opt)}" ${String(val) === opt ? 'selected' : ''}>${this._esc(opt)}</option>`)
-                .join('')}
-            </select>
-          </div>`;
-        }
-        return `<div class="field">
-          <label>${this._esc(f.label)}</label>
-          <input type="${f.type === 'number' ? 'number' : 'text'}" data-prop-key="${this._esc(f.key)}" value="${this._esc(val)}" ${this._readonly ? 'disabled' : ''} />
-        </div>`;
-      })
-      .join('');
-
-    const canDrill = this._graph.canDrillInto(node.id) && node.id !== this._scopeId;
-
-    return `
-      <h3>${this._esc(kindMeta.label)} Inspector</h3>
-      <div class="field">
-        <label>ID</label>
-        <input type="text" value="${this._esc(node.id)}" disabled />
-      </div>
-      <div class="field">
-        <label>Title</label>
-        <input type="text" data-node-field="title" value="${this._esc(node.title)}" ${this._readonly ? 'disabled' : ''} />
-      </div>
-      <div class="field">
-        <label>Subtitle</label>
-        <input type="text" data-node-field="subtitle" value="${this._esc(node.subtitle)}" ${this._readonly ? 'disabled' : ''} />
-      </div>
-      <div class="field">
-        <label>Status</label>
-        <input type="text" data-node-field="status" value="${this._esc(node.status)}" ${this._readonly ? 'disabled' : ''} />
-      </div>
-      ${fieldsHtml}
-      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
-        ${canDrill ? `<button class="btn btn-primary" data-action="drill-selected">Zoom Into ↘</button>` : ''}
-        ${!this._readonly && node.id !== this._scopeId ? `<button class="btn" data-action="delete-selected" style="color:#fca5a5;">Delete Node</button>` : ''}
-      </div>
-    `;
+    return renderInspectorHtml({
+      graph: this._graph,
+      lens,
+      scopeId: this._scopeId,
+      selectedNodeIds: this._selectedNodeIds,
+      selectedEdgeId: this._selectedEdgeId,
+      selectedBlockId: this._selectedBlockId,
+      diagnostics: this._diagnostics,
+    });
   }
 
   _render() {
@@ -1303,11 +2310,15 @@ export class PrismaCanvas extends HTMLElement {
       })
       .join('');
 
+    const diagNodeNames = new Set(
+      (this._diagnostics || []).map((d) => d.module || '').filter(Boolean)
+    );
     const nodesHtml = scopeNodes
       .map((n) => {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
-        const sel = n.id === this._selectedNodeId ? ' selected' : '';
+        const sel = this._selectedNodeIds.has(n.id) ? ' selected' : '';
         const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
+        const diagCls = diagNodeNames.has(n.title) ? ' has-diag' : '';
         const statusTone = n.status === 'proving' ? ' tone-proving' : '';
         const drillable = this._graph.canDrillInto(n.id);
         const inPorts = n.inputs
@@ -1330,7 +2341,7 @@ export class PrismaCanvas extends HTMLElement {
           .join('');
 
         return `
-          <div class="node-card${sel}${liveCls}" data-node-id="${this._esc(n.id)}"
+          <div class="node-card${sel}${liveCls}${diagCls}" data-node-id="${this._esc(n.id)}"
                style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;--node-color:${this._esc(kindMeta.color)}">
             ${inPorts}${outPorts}
             <div class="node-header">
@@ -1421,12 +2432,20 @@ export class PrismaCanvas extends HTMLElement {
             <span class="vpl-badge">L${scopeLevel} · ${this._esc(levelMeta.vplStyle)}</span>
           </div>
           <div class="topbar-right">
-            ${!this._readonly && !isBlockly ? `<button class="btn btn-primary" data-action="add-node">+ Node</button>` : ''}
-            ${!isBlockly ? `<button class="btn" data-action="auto-layout">Auto-Layout</button>` : ''}
-            <button class="btn" data-action="undo" ${this._graph.canUndo() ? '' : 'disabled'}>Undo</button>
-            <button class="btn" data-action="redo" ${this._graph.canRedo() ? '' : 'disabled'}>Redo</button>
-            ${!isBlockly ? `<button class="btn" data-action="zoom-fit">Fit</button>` : ''}
-            <button class="btn" data-action="toggle-inspector">${this._inspectorOpen ? 'Hide Inspector' : 'Inspector'}</button>
+            ${
+              !this._readonly && !isBlockly
+                ? `<div class="tool-seg" role="group" aria-label="Canvas mode">
+                     <button type="button" class="${this._toolMode === 'select' ? 'active' : ''}" data-action="mode-select" title="Select / Marquee (V)">Select</button>
+                     <button type="button" class="${this._toolMode === 'pan' ? 'active' : ''}" data-action="mode-pan" title="Pan Canvas (H)">Pan</button>
+                   </div>
+                   <button class="btn btn-primary" data-action="quick-add" title="Add node (Ctrl+K)">+ Add</button>`
+                : ''
+            }
+            ${!isBlockly ? `<button class="btn" data-action="auto-layout" title="Auto-layout (L)">Layout</button>` : ''}
+            <button class="btn" data-action="undo" ${this._graph.canUndo() ? '' : 'disabled'} title="Undo (Ctrl+Z)">Undo</button>
+            <button class="btn" data-action="redo" ${this._graph.canRedo() ? '' : 'disabled'} title="Redo (Ctrl+Y)">Redo</button>
+            ${!isBlockly ? `<button class="btn" data-action="zoom-fit" title="Zoom to fit (F)">Fit</button>` : ''}
+            ${!this.hasAttribute('hide-inspector') ? `<button class="btn" data-action="toggle-inspector">${this._inspectorOpen ? 'Hide Inspector' : 'Inspector'}</button>` : ''}
           </div>
         </header>
 
@@ -1446,12 +2465,19 @@ export class PrismaCanvas extends HTMLElement {
     `;
 
     this._wireDomEvents();
+    this._emit('prisma-inspect-render', {
+      scopeId: this._scopeId,
+      level: scopeLevel,
+      selectedNodeIds: Array.from(this._selectedNodeIds),
+      selectedEdgeId: this._selectedEdgeId,
+      selectedBlockId: this._selectedBlockId,
+    });
   }
 
   _wireDomEvents() {
     const root = this.shadowRoot;
+    const vp = root.querySelector('.viewport');
 
-    // Breadcrumb clicks
     root.querySelectorAll('[data-crumb-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cid = btn.getAttribute('data-crumb-id');
@@ -1459,34 +2485,31 @@ export class PrismaCanvas extends HTMLElement {
       });
     });
 
-    // Toolbar actions
     root.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const act = btn.getAttribute('data-action');
-        if (act === 'add-node') {
-          const lens = getLens(this._graph.lens);
-          const lvl = this._graph.getScopeLevel(this._scopeId);
-          const id = `n_${Date.now().toString(36)}_${Math.floor(Math.random() * 100)}`;
-          const count = this._graph.getChildren(this._scopeId).length;
-          const template = lens.defaultNewNode(this._scopeId, lvl);
-          this._graph.addNode({ ...template, id, x: 96 + (count % 4) * 270, y: 84 + Math.floor(count / 4) * 150 });
-          this._selectedNodeId = id;
-          this._render();
-          this._emit('prisma-change', { reason: 'addNode', nodeId: id, graph: this.exportGraph() });
+        if (act === 'quick-add') {
+          this.openQuickAdd();
+        } else if (act === 'mode-select') {
+          this.setToolMode('select');
+        } else if (act === 'mode-pan') {
+          this.setToolMode('pan');
         } else if (act === 'auto-layout') {
           this._graph.autoLayout(this._scopeId);
           this._render();
           this.zoomToFit();
-          this._emit('prisma-change', { reason: 'autoLayout', graph: this.exportGraph() });
+          this._emit('prisma-change', { reason: 'autoLayout', revision: this._graph.revision, graph: this.exportGraph() });
         } else if (act === 'undo') {
           if (this._graph.undo()) {
             this._render();
-            this._emit('prisma-change', { reason: 'undo', graph: this.exportGraph() });
+            this._emitSelection();
+            this._emit('prisma-change', { reason: 'undo', revision: this._graph.revision, graph: this.exportGraph() });
           }
         } else if (act === 'redo') {
           if (this._graph.redo()) {
             this._render();
-            this._emit('prisma-change', { reason: 'redo', graph: this.exportGraph() });
+            this._emitSelection();
+            this._emit('prisma-change', { reason: 'redo', revision: this._graph.revision, graph: this.exportGraph() });
           }
         } else if (act === 'zoom-fit') {
           this.zoomToFit();
@@ -1495,30 +2518,54 @@ export class PrismaCanvas extends HTMLElement {
         } else if (act === 'toggle-inspector') {
           this._inspectorOpen = !this._inspectorOpen;
           this._render();
-        } else if (act === 'drill-selected' && this._selectedNodeId) {
-          this.drillInto(this._selectedNodeId);
-        } else if (act === 'delete-selected' && this._selectedNodeId) {
-          const removed = this._selectedNodeId;
-          this._graph.removeNode(removed);
-          this._selectedNodeId = null;
-          this._render();
-          this._emit('prisma-change', { reason: 'removeNode', nodeId: removed, graph: this.exportGraph() });
-        } else if (act === 'add-block') {
-          const scopeNode = this._currentScopeNode();
-          if (scopeNode) {
-            const nextBlocks = [
-              ...scopeNode.blocks,
-              { id: `blk_${Date.now().toString(36)}`, op: 'ASSERT_PRED', color: '#38bdf8', args: ['attr', '==', 'value'] },
-            ];
-            this._graph.updateNode(scopeNode.id, { blocks: nextBlocks });
-            this._render();
-            this._emit('prisma-change', { reason: 'addBlock', nodeId: scopeNode.id, graph: this.exportGraph() });
-          }
         }
       });
     });
 
-    // Drill hint buttons
+    if (this._isBlocklyScope()) {
+      const shell = root.querySelector('.blockly-shell');
+      wireBlocklyEditorEvents(shell, {
+        graph: this._graph,
+        scopeNodeId: this._scopeId,
+        onSelectBlock: (blkId) => {
+          this._selectedBlockId = blkId;
+          this._render();
+          this._emitSelection();
+        },
+        onMutate: (reason, opts = {}) => {
+          if (opts.reselectBlock !== undefined) this._selectedBlockId = opts.reselectBlock;
+          this._render();
+          this._emitSelection();
+          if (reason !== 'toggle-collapse' && reason !== 'cancel-inline') {
+            this._emit('prisma-change', { reason, revision: this._graph.revision, graph: this.exportGraph() });
+          }
+        },
+        onZoomUp: () => this.zoomUp(),
+        onShowQuickPicker: ({ x, y, parentBlockId, slot }) => {
+          this.openQuickAdd({ x, y }, { blockTarget: { parentBlockId, slot, index: -1 } });
+        },
+      });
+    }
+
+    const inspEl = root.querySelector('.inspector');
+    if (inspEl && this._inspectorOpen) {
+      wireInspectorEvents(inspEl, {
+        graph: this._graph,
+        lens: getLens(this._graph.lens),
+        scopeId: this._scopeId,
+        selectedNodeIds: this._selectedNodeIds,
+        selectedEdgeId: this._selectedEdgeId,
+        selectedBlockId: this._selectedBlockId,
+        onMutate: (reason) => {
+          this._render();
+          this._emit('prisma-change', { reason, revision: this._graph.revision, graph: this.exportGraph() });
+        },
+        onDrill: (nid) => this.drillInto(nid),
+        onDuplicateSelection: () => this.duplicateSelection(),
+        onDeleteSelection: () => this.deleteSelection(),
+      });
+    }
+
     root.querySelectorAll('[data-drill-btn]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1526,9 +2573,29 @@ export class PrismaCanvas extends HTMLElement {
       });
     });
 
-    // Port wiring
     root.querySelectorAll('.port').forEach((portEl) => {
-      portEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      portEl.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (this._readonly) return;
+        const dir = portEl.getAttribute('data-port-dir');
+        const nodeId = portEl.getAttribute('data-port-node');
+        const portId = portEl.getAttribute('data-port-id');
+        if (dir === 'out') {
+          const node = this._graph.getNode(nodeId);
+          if (!node) return;
+          const pos = this._portPosition(node, 'out', portId);
+          this._wireDrag = {
+            nodeId,
+            portId,
+            startGraphX: pos.x,
+            startGraphY: pos.y,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            snapped: null,
+            invalidReason: '',
+          };
+        }
+      });
       portEl.addEventListener('click', (e) => {
         e.stopPropagation();
         if (this._readonly) return;
@@ -1539,29 +2606,44 @@ export class PrismaCanvas extends HTMLElement {
           this._pendingWire = { nodeId, portId };
           this._render();
         } else if (dir === 'in' && this._pendingWire) {
-          if (this._pendingWire.nodeId !== nodeId) {
-            try {
-              const edge = this._graph.addEdge({
-                id: `e_${Date.now().toString(36)}`,
-                source: this._pendingWire.nodeId,
-                sourcePort: this._pendingWire.portId,
-                target: nodeId,
-                targetPort: portId,
-                label: 'link',
-              });
-              this._emit('prisma-connect', { edge });
-              this._emit('prisma-change', { reason: 'addEdge', edge, graph: this.exportGraph() });
-            } catch (_) {
-              // Duplicate or self-loop safely ignored
-            }
-          }
+          this._tryConnectPorts(this._pendingWire.nodeId, this._pendingWire.portId, nodeId, portId);
           this._pendingWire = null;
           this._render();
         }
       });
     });
 
-    // Boundary stub click/dblclick jumps to external module and highlights symbol
+    root.querySelectorAll('[data-edge-hit]').forEach((pathEl) => {
+      pathEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      pathEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const eid = pathEl.getAttribute('data-edge-hit');
+        this._selectedEdgeId = eid;
+        this._selectedNodeIds.clear();
+        this._selectedNodeId = null;
+        this._render();
+        this._emitSelection();
+      });
+      pathEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this._readonly || !vp) return;
+        const eid = pathEl.getAttribute('data-edge-hit');
+        this._selectedEdgeId = eid;
+        this._selectedNodeIds.clear();
+        this._selectedNodeId = null;
+        this._render();
+        this._emitSelection();
+        showContextMenu(root, vp, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          items: [
+            { label: 'Delete Wire', shortcut: 'Del', danger: true, onSelect: () => this.deleteSelection() },
+          ],
+        });
+      });
+    });
+
     root.querySelectorAll('.boundary-stub').forEach((stubEl) => {
       stubEl.addEventListener('pointerdown', (e) => e.stopPropagation());
       stubEl.addEventListener('click', (e) => {
@@ -1569,109 +2651,209 @@ export class PrismaCanvas extends HTMLElement {
         const targetScope = stubEl.getAttribute('data-jump-scope');
         const targetNode = stubEl.getAttribute('data-jump-node');
         if (!targetNode) return;
-        if (targetScope) {
-          this.drillInto(targetScope);
-        } else {
-          this.drillInto(null);
-        }
+        this.drillInto(targetScope || null);
+        this._selectedNodeIds = new Set([targetNode]);
         this._selectedNodeId = targetNode;
         this._render();
+        this._emitSelection();
         this.highlightNode(targetNode, 1800);
       });
     });
 
-    // Node selection, drag, and double-click drill-down
     root.querySelectorAll('.node-card[data-node-id]').forEach((card) => {
       const nodeId = card.getAttribute('data-node-id');
       card.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.port') || e.target.closest('.drill-hint')) return;
+        if (e.button === 2) return;
+        if (e.target.closest('.port') || e.target.closest('.drill-hint') || e.target.closest('input')) return;
         e.stopPropagation();
+        closeFloatingMenus(root);
         const node = this._graph.getNode(nodeId);
         if (!node) return;
-        const prev = this._selectedNodeId;
-        this._selectedNodeId = nodeId;
-        this._selectedEdgeId = null;
-        if (prev !== nodeId) {
-          this._render();
-          this._emit('prisma-select', { nodeId, node });
+
+        let selChanged = false;
+        if (e.shiftKey) {
+          if (this._selectedNodeIds.has(nodeId)) this._selectedNodeIds.delete(nodeId);
+          else this._selectedNodeIds.add(nodeId);
+          this._selectedNodeId = this._selectedNodeIds.has(nodeId) ? nodeId : Array.from(this._selectedNodeIds)[0] ?? null;
+          selChanged = true;
+        } else if (!this._selectedNodeIds.has(nodeId)) {
+          this._selectedNodeIds = new Set([nodeId]);
+          this._selectedNodeId = nodeId;
+          selChanged = true;
+        } else {
+          this._selectedNodeId = nodeId;
         }
-        if (!this._readonly) {
+        this._selectedEdgeId = null;
+
+        if (selChanged) {
+          this._render();
+          this._emitSelection();
+        }
+        if (!this._readonly && e.button === 0) {
+          const dragIds = this._selectedNodeIds.has(nodeId) ? Array.from(this._selectedNodeIds) : [nodeId];
           this._dragState = {
-            nodeId,
             startX: e.clientX,
             startY: e.clientY,
-            origX: node.x,
-            origY: node.y,
             moved: false,
+            items: dragIds
+              .map((id) => {
+                const n = this._graph.getNode(id);
+                return n ? { id, origX: n.x, origY: n.y } : null;
+              })
+              .filter(Boolean),
           };
         }
       });
+
+      card.querySelector('.node-title')?.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        this.startInlineRename(nodeId);
+      });
+
       card.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.node-title') || e.target.closest('input')) return;
         e.stopPropagation();
         this.drillInto(nodeId);
       });
+
+      card.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this._readonly || !vp) return;
+        if (!this._selectedNodeIds.has(nodeId)) {
+          this._selectedNodeIds = new Set([nodeId]);
+          this._selectedNodeId = nodeId;
+          this._selectedEdgeId = null;
+          this._render();
+          this._emitSelection();
+        }
+        const canDrill = this._graph.canDrillInto(nodeId);
+        showContextMenu(root, vp, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          items: [
+            ...(canDrill ? [{ label: 'Drill Into', shortcut: 'Enter', onSelect: () => this.drillInto(nodeId) }] : []),
+            { label: 'Rename', shortcut: 'F2', onSelect: () => this.startInlineRename(nodeId) },
+            { label: 'Duplicate', shortcut: 'Ctrl+D', onSelect: () => this.duplicateSelection() },
+            {
+              label: 'Disconnect Wires',
+              onSelect: () => {
+                if (this._graph.disconnectNode(nodeId) > 0) {
+                  this._render();
+                  this._emit('prisma-change', { reason: 'disconnectNode', nodeId, revision: this._graph.revision, graph: this.exportGraph() });
+                }
+              },
+            },
+            { separator: true },
+            { label: 'Delete', shortcut: 'Del', danger: true, onSelect: () => this.deleteSelection() },
+          ],
+        });
+      });
     });
 
-    // Viewport pan & wheel zoom
-    const vp = root.querySelector('.viewport');
     if (vp && !this._isBlocklyScope()) {
       vp.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.node-card')) return;
-        if (this._selectedNodeId || this._pendingWire) {
-          this._selectedNodeId = null;
-          this._pendingWire = null;
-          this._render();
+        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-hit]')) return;
+        closeFloatingMenus(root);
+
+        const wantPan = e.button === 1 || this._spaceDown || (this._toolMode === 'pan' && !e.shiftKey);
+        if (wantPan) {
+          this._panState = { startX: e.clientX, startY: e.clientY, origPanX: this._panX, origPanY: this._panY };
+          vp.classList.add('panning');
+          return;
         }
-        this._panState = { startX: e.clientX, startY: e.clientY, origPanX: this._panX, origPanY: this._panY };
-        vp.classList.add('panning');
+        if (e.button === 0) {
+          if (!e.shiftKey && (this._selectedNodeIds.size > 0 || this._selectedEdgeId || this._pendingWire)) {
+            this._selectedNodeIds.clear();
+            this._selectedNodeId = null;
+            this._selectedEdgeId = null;
+            this._pendingWire = null;
+            this._render();
+            this._emitSelection();
+          }
+          this._marqueeState = {
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            additive: e.shiftKey,
+            el: null,
+            rect: null,
+          };
+        }
       });
+
+      vp.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu')) return;
+        this.openQuickAdd({ x: e.clientX, y: e.clientY });
+      });
+
+      vp.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('.node-card') || e.target.closest('[data-edge-hit]')) return;
+        e.preventDefault();
+        if (this._readonly) return;
+        const kinds = this._creatableKindsForCurrentScope();
+        const graphPos = this._screenToGraph(e.clientX, e.clientY);
+        showContextMenu(root, vp, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          items: [
+            ...kinds.map((k) => ({
+              label: `Add ${k.label}`,
+              icon: k.icon,
+              color: k.color,
+              onSelect: () => this.addNodeOfKind(k.kind, graphPos),
+            })),
+            { separator: true },
+            { label: 'Quick Add…', shortcut: 'Ctrl+K', onSelect: () => this.openQuickAdd({ x: e.clientX, y: e.clientY }) },
+            { label: 'Paste', shortcut: 'Ctrl+V', disabled: !this._clipboard, onSelect: () => this.pasteSelection() },
+            { separator: true },
+            {
+              label: 'Auto-Layout',
+              shortcut: 'L',
+              onSelect: () => {
+                this._graph.autoLayout(this._scopeId);
+                this._render();
+                this.zoomToFit();
+                this._emit('prisma-change', { reason: 'autoLayout', revision: this._graph.revision, graph: this.exportGraph() });
+              },
+            },
+            { label: 'Zoom to Fit', shortcut: 'F', onSelect: () => this.zoomToFit() },
+          ],
+        });
+      });
+
+      vp.addEventListener('dragover', (e) => {
+        if (e.dataTransfer?.types?.includes('application/x-prisma-node-kind')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      });
+      vp.addEventListener('drop', (e) => {
+        const kind = e.dataTransfer?.getData('application/x-prisma-node-kind');
+        if (!kind) return;
+        e.preventDefault();
+        const graphPos = this._screenToGraph(e.clientX, e.clientY);
+        this.addNodeOfKind(kind, graphPos);
+      });
+
       vp.addEventListener(
         'wheel',
         (e) => {
           e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.08 : 0.92;
-          this.setZoom(this._zoom * factor);
+          const rect = vp.getBoundingClientRect();
+          const mx = e.clientX - rect.left;
+          const my = e.clientY - rect.top;
+          const oldZoom = this._zoom;
+          const nextZoom = Math.max(0.25, Math.min(2.5, oldZoom * (e.deltaY < 0 ? 1.09 : 0.91)));
+          const gx = (mx - this._panX) / oldZoom;
+          const gy = (my - this._panY) / oldZoom;
+          this._zoom = Number(nextZoom.toFixed(3));
+          this._panX = Math.round(mx - gx * this._zoom);
+          this._panY = Math.round(my - gy * this._zoom);
+          this._applyTransform();
         },
         { passive: false }
       );
     }
-
-    // Inspector editing
-    const targetNodeId = this._selectedNodeId || this._scopeId;
-    root.querySelectorAll('[data-node-field]').forEach((inp) => {
-      inp.addEventListener('change', () => {
-        if (!targetNodeId || this._readonly) return;
-        const field = inp.getAttribute('data-node-field');
-        this._graph.updateNode(targetNodeId, { [field]: inp.value });
-        this._render();
-        this._emit('prisma-change', { reason: 'updateNode', nodeId: targetNodeId, graph: this.exportGraph() });
-      });
-    });
-
-    root.querySelectorAll('[data-prop-key]').forEach((inp) => {
-      inp.addEventListener('change', () => {
-        if (!targetNodeId || this._readonly) return;
-        const key = inp.getAttribute('data-prop-key');
-        const val = inp.type === 'number' ? Number(inp.value) : inp.value;
-        this._graph.updateNode(targetNodeId, { props: { [key]: val } });
-        this._render();
-        this._emit('prisma-change', { reason: 'updateProp', nodeId: targetNodeId, key, value: val, graph: this.exportGraph() });
-      });
-    });
-
-    // Blockly Level-2 AST argument editing
-    root.querySelectorAll('[data-block-arg]').forEach((inp) => {
-      inp.addEventListener('change', () => {
-        const scopeNode = this._currentScopeNode();
-        if (!scopeNode || this._readonly) return;
-        const [bIdx, aIdx] = inp.getAttribute('data-block-arg').split(':').map(Number);
-        const nextBlocks = scopeNode.blocks.map((b, i) =>
-          i === bIdx ? { ...b, args: b.args.map((a, j) => (j === aIdx ? inp.value : a)) } : b
-        );
-        this._graph.updateNode(scopeNode.id, { blocks: nextBlocks });
-        this._emit('prisma-change', { reason: 'editBlock', nodeId: scopeNode.id, graph: this.exportGraph() });
-      });
-    });
   }
 }
 

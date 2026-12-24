@@ -14,4 +14,6 @@ export { WorkspaceSession } from './model/workspace-io.js';
 export { BUILTIN_LENSES, registerLens, getLens, listLenses } from './lenses/index.js';
 export { SAMPLE_DATASETS } from './samples/datasets.js';
 export { PrismaCanvas, definePrismaCanvas } from './components/prisma-canvas.js';
+export { BLOCK_PALETTE, createBlockTemplate, renderBlocklyEditorHtml, wireBlocklyEditorEvents } from './components/blockly-editor.js';
+export { renderInspectorHtml, wireInspectorEvents } from './components/inspector-panel.js';
 export { PrismaCdcClient, applyCdcEventToGraph, createSwarmReplayEvents } from './live/cdc-client.js';
