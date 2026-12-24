@@ -111,3 +111,104 @@ test('telos:ws:session reset clears stale sample nodes and wires Level-1 CALLS e
   assert.equal(l1Edges[0].label, 'CALLS');
   assert.equal(l1Edges[0].kind, 'call');
 });
+
+test('boundary connections, struct nodes, typed ports, indented AST blocks, and child status propagation', () => {
+  const graph = new PrismaGraph({ lens: 'telos-workspace', title: 'conveyor_telos', nodes: [], edges: [] });
+
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: { id: 'mod:conveyor_pool', level: 0, kind: 'module', title: 'conveyor_pool', status: 'proving' },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: { id: 'mod:conveyor_pipeline', level: 0, kind: 'module', title: 'conveyor_pipeline', status: 'proving' },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: {
+      id: 'type:conveyor_pool:LinearReadView',
+      parentId: 'mod:conveyor_pool',
+      level: 1,
+      kind: 'struct',
+      title: 'LinearReadView',
+      status: 'proving',
+      badges: ['LINEAR STRUCT', 'PUBLIC'],
+      blocks: [
+        { op: 'FIELD', color: '#06b6d4', args: ['size', 'i64'] },
+        { op: 'FIELD', color: '#06b6d4', args: ['pin', 'linear_handle<ConveyorPinHandle>'] },
+      ],
+    },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: {
+      id: 'fn:conveyor_pool:fn:pool_slab_align',
+      parentId: 'mod:conveyor_pool',
+      level: 1,
+      kind: 'function',
+      title: 'conveyor_pool_slab_align',
+      status: 'proving',
+      inputs: [{ id: 'size', label: 'size', dir: 'in', dataType: 'u64' }],
+      outputs: [{ id: 'ret', label: 'ret', dir: 'out', dataType: 'u64' }],
+      blocks: [
+        { op: 'IF', color: '#8b5cf6', args: ['size >= 4096'], depth: 0 },
+        { op: 'RET', color: '#10b981', args: ['4096'], depth: 1 },
+        { op: 'ELSE', color: '#8b5cf6', args: [], depth: 0 },
+        { op: 'RET', color: '#10b981', args: ['8'], depth: 1 },
+      ],
+    },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'node_put',
+    payload: {
+      id: 'fn:conveyor_pipeline:fn:plan_config',
+      parentId: 'mod:conveyor_pipeline',
+      level: 1,
+      kind: 'function',
+      title: 'conveyor_pipeline_plan_config',
+      status: 'proving',
+    },
+  });
+  applyCdcEventToGraph(graph, {
+    op: 'edge_put',
+    label: 'CALLS',
+    payload: {
+      id: 'call:plan->align',
+      source: 'fn:conveyor_pipeline:fn:plan_config',
+      target: 'fn:conveyor_pool:fn:pool_slab_align',
+      label: 'CALLS',
+      kind: 'call',
+    },
+  });
+
+  // Cross-module boundary detection in both directions
+  const poolBoundary = graph.getBoundaryConnections('mod:conveyor_pool');
+  assert.equal(poolBoundary.incoming.length, 1);
+  assert.equal(poolBoundary.incoming[0].externalNode.id, 'fn:conveyor_pipeline:fn:plan_config');
+  assert.equal(poolBoundary.incoming[0].localNode.id, 'fn:conveyor_pool:fn:pool_slab_align');
+  assert.equal(poolBoundary.outgoing.length, 0);
+
+  const pipeBoundary = graph.getBoundaryConnections('mod:conveyor_pipeline');
+  assert.equal(pipeBoundary.outgoing.length, 1);
+  assert.equal(pipeBoundary.outgoing[0].externalNode.id, 'fn:conveyor_pool:fn:pool_slab_align');
+
+  // Typed ports & indented AST depth preserved
+  const alignFn = graph.getNode('fn:conveyor_pool:fn:pool_slab_align');
+  assert.equal(alignFn.inputs[0].label, 'size');
+  assert.equal(alignFn.inputs[0].dataType, 'u64');
+  assert.equal(alignFn.blocks[1].depth, 1);
+
+  // Propagate verified status to children
+  applyCdcEventToGraph(graph, {
+    op: 'kv_put',
+    key: 'telos:z3:result:conveyor_pool',
+    payload: {
+      nodeId: 'mod:conveyor_pool',
+      status: 'verified',
+      propagateChildren: true,
+    },
+  });
+  assert.equal(graph.getNode('mod:conveyor_pool').status, 'verified');
+  assert.equal(graph.getNode('fn:conveyor_pool:fn:pool_slab_align').status, 'verified');
+  assert.equal(graph.getNode('type:conveyor_pool:LinearReadView').status, 'verified');
+});

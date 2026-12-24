@@ -70,8 +70,12 @@ export const BUILTIN_LENSES = {
       module: { label: 'Telos Module', color: '#6366f1', icon: '⬡', canCreate: true },
       function: { label: 'Verified Function', color: '#10b981', icon: 'ƒ', canCreate: true },
       generic_fn: { label: 'Generic Template <T>', color: '#ec4899', icon: '⟨T⟩', canCreate: true },
+      struct: { label: 'Struct Type', color: '#06b6d4', icon: '◇', canCreate: true },
+      enum: { label: 'Enum Type', color: '#a855f7', icon: '◈', canCreate: true },
       contract: { label: 'Z3 Contract', color: '#f59e0b', icon: '⊢', canCreate: true },
       cfg_block: { label: 'CFG Basic Block', color: '#38bdf8', icon: '▤', canCreate: true },
+      external_ref: { label: 'Cross-Module Ref', color: '#94a3b8', icon: '↗', canCreate: false },
+      c_abi_boundary: { label: 'C-ABI Host Entry', color: '#f59e0b', icon: '⇇', canCreate: false },
     },
     defaultNewNode: (parentId, level) => ({
       kind: level === 0 ? 'module' : 'function',
@@ -97,6 +101,7 @@ export const BUILTIN_LENSES = {
       level,
     }),
     inspectorFields: [
+      { key: 'signature', label: 'Signature', type: 'text' },
       { key: 'irVersion', label: 'IR Version', type: 'number' },
       { key: 'effects', label: 'Effects', type: 'text' },
       { key: 'requires', label: 'Requires (Z3)', type: 'text' },

@@ -204,6 +204,42 @@ svg.edges-layer {
   stroke-width: 3.2;
 }
 
+.edge-path.edge-type {
+  stroke: rgba(6, 182, 212, 0.72);
+}
+
+.edge-path.edge-call {
+  stroke: rgba(129, 140, 248, 0.72);
+}
+
+.edge-path.edge-boundary {
+  stroke: rgba(148, 163, 184, 0.62);
+  stroke-dasharray: 6 4;
+}
+
+.edge-path.edge-cabi {
+  stroke: rgba(245, 158, 11, 0.65);
+  stroke-dasharray: 5 4;
+}
+
+.node-card.boundary-stub {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.86), rgba(11, 15, 25, 0.86));
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--node-color, #94a3b8) 55%, transparent);
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.node-card.boundary-stub:hover {
+  border-color: var(--node-color, #94a3b8);
+}
+
+.node-status.tone-proving {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
 .edge-label-bg {
   fill: rgba(15, 23, 42, 0.9);
   stroke: rgba(148, 163, 184, 0.25);
@@ -379,15 +415,17 @@ svg.edges-layer {
 .blockly-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 760px;
+  gap: 7px;
+  max-width: 960px;
 }
 
 .ast-block {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 9px 13px;
+  margin-left: calc(var(--blk-depth, 0) * 24px);
   border-radius: 10px;
   background: var(--prisma-surface);
   border: 1px solid var(--prisma-border);
@@ -396,14 +434,29 @@ svg.edges-layer {
   flex-wrap: wrap;
 }
 
+.ast-block[data-depth]:not([data-depth="0"])::before {
+  content: "";
+  position: absolute;
+  left: -15px;
+  top: -8px;
+  bottom: 50%;
+  width: 10px;
+  border-left: 2px solid rgba(148, 163, 184, 0.3);
+  border-bottom: 2px solid rgba(148, 163, 184, 0.3);
+  border-bottom-left-radius: 5px;
+  pointer-events: none;
+}
+
 .ast-op {
   font-family: var(--prisma-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #ffffff;
   background: color-mix(in srgb, var(--blk-color, #8b5cf6) 28%, transparent);
-  padding: 4px 9px;
+  padding: 3px 8px;
   border-radius: 6px;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
 }
 
 .ast-arg-input {
@@ -414,7 +467,19 @@ svg.edges-layer {
   padding: 4px 8px;
   font-family: var(--prisma-mono);
   font-size: 12px;
-  min-width: 120px;
+  min-width: 110px;
+  flex: 0 1 auto;
+}
+
+.ast-arg-chip {
+  background: #0b0f19;
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-family: var(--prisma-mono);
+  font-size: 12px;
+  word-break: break-word;
 }
 
 /* Inspector Sidebar */
@@ -780,8 +845,11 @@ export class PrismaCanvas extends HTMLElement {
     const rect = vp.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
 
+    const boundary = this._computeBoundaryScene(nodes);
+    const allBoxNodes = nodes.concat(boundary.stubs);
+
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of nodes) {
+    for (const n of allBoxNodes) {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + n.width);
@@ -869,9 +937,183 @@ export class PrismaCanvas extends HTMLElement {
     };
   }
 
-  _buildEdgeSvg(edge) {
-    const src = this._graph.getNode(edge.source);
-    const dst = this._graph.getNode(edge.target);
+  _computeBoundaryScene(scopeNodes) {
+    if (!this._scopeId || this._isBlocklyScope() || scopeNodes.length === 0) {
+      return { stubs: [], edges: [], nodeMap: new Map() };
+    }
+    const boundary = this._graph.getBoundaryConnections(this._scopeId);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity;
+    for (const n of scopeNodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+    }
+
+    const stubs = [];
+    const edges = [];
+    const nodeMap = new Map();
+
+    // 1. Incoming cross-module callers (left column)
+    const inGroups = new Map();
+    const localsWithIncomingCall = new Set();
+    for (const item of boundary.incoming) {
+      const ext = item.externalNode;
+      if (!inGroups.has(ext.id)) {
+        inGroups.set(ext.id, { ext, links: [] });
+      }
+      inGroups.get(ext.id).links.push(item);
+      if (item.edge.label === 'CALLS') {
+        localsWithIncomingCall.add(item.localNode.id);
+      }
+    }
+
+    let leftY = minY;
+    const stubW = 228;
+    const stubH = 92;
+    const stubGap = 32;
+    for (const { ext, links } of inGroups.values()) {
+      const parentMod = ext.parentId ? this._graph.getNode(ext.parentId) : null;
+      const stubId = `__ext_in:${ext.id}`;
+      const isTypeRef = ext.kind === 'struct' || ext.kind === 'enum';
+      const stub = {
+        id: stubId,
+        targetRealId: ext.id,
+        targetScopeId: ext.parentId ?? null,
+        kind: isTypeRef ? ext.kind : 'external_ref',
+        title: ext.title,
+        subtitle: parentMod
+          ? `${isTypeRef ? 'type' : 'caller'} in ${parentMod.title}`
+          : isTypeRef
+            ? 'external type'
+            : 'external caller',
+        status: 'EXT',
+        badges: [parentMod ? parentMod.title : 'EXTERNAL', 'JUMP ↗'],
+        x: Math.round(minX - stubW - 110),
+        y: Math.round(leftY),
+        width: stubW,
+        height: stubH,
+        inputs: [],
+        outputs: [{ id: 'out', label: 'out', dir: 'out', dataType: isTypeRef ? ext.title : 'call' }],
+        isBoundaryStub: true,
+      };
+      stubs.push(stub);
+      nodeMap.set(stubId, stub);
+      leftY += stubH + stubGap;
+
+      for (const item of links) {
+        edges.push({
+          id: `__be_in:${item.edge.id}`,
+          source: stubId,
+          sourcePort: 'out',
+          target: item.localNode.id,
+          targetPort: item.edge.targetPort || item.localNode.inputs?.[0]?.id || 'in',
+          label: item.edge.label || 'CALLS',
+          kind: 'boundary',
+        });
+      }
+    }
+
+    // 2. C-ABI Host boundary stub for EXPORT_C functions without an internal/cross-module Telos caller
+    const internalTargets = new Set(
+      this._graph.getEdgesForScope(this._scopeId).filter((e) => e.label === 'CALLS').map((e) => e.target)
+    );
+    const cAbiEntries = scopeNodes.filter(
+      (n) =>
+        (n.kind === 'function' || n.kind === 'generic_fn') &&
+        (n.badges?.includes('EXPORT_C') || n.props?.exportC === 'true') &&
+        !localsWithIncomingCall.has(n.id) &&
+        !internalTargets.has(n.id)
+    );
+    if (cAbiEntries.length > 0) {
+      const stubId = `__cabi:${this._scopeId}`;
+      const avgY = Math.round(cAbiEntries.reduce((s, n) => s + n.y, 0) / cAbiEntries.length);
+      const stubY = inGroups.size > 0 ? Math.max(leftY, avgY) : avgY;
+      const stub = {
+        id: stubId,
+        targetRealId: null,
+        targetScopeId: null,
+        kind: 'c_abi_boundary',
+        title: 'C-ABI Host (extern "C")',
+        subtitle: `${cAbiEntries.length} exported entry point${cAbiEntries.length === 1 ? '' : 's'}`,
+        status: 'C-ABI',
+        badges: ['EXTERN "C"', `${cAbiEntries.length} EXPORTS`],
+        x: Math.round(minX - stubW - 110),
+        y: Math.round(stubY),
+        width: stubW,
+        height: stubH,
+        inputs: [],
+        outputs: [{ id: 'out', label: 'call', dir: 'out', dataType: 'C-ABI' }],
+        isBoundaryStub: true,
+      };
+      stubs.push(stub);
+      nodeMap.set(stubId, stub);
+      for (const fnNode of cAbiEntries) {
+        edges.push({
+          id: `__be_cabi:${fnNode.id}`,
+          source: stubId,
+          sourcePort: 'out',
+          target: fnNode.id,
+          targetPort: fnNode.inputs?.[0]?.id || 'in',
+          label: 'EXPORT_C',
+          kind: 'cabi',
+        });
+      }
+    }
+
+    // 3. Outgoing cross-module callees (right column)
+    const outGroups = new Map();
+    for (const item of boundary.outgoing) {
+      const ext = item.externalNode;
+      if (!outGroups.has(ext.id)) {
+        outGroups.set(ext.id, { ext, links: [] });
+      }
+      outGroups.get(ext.id).links.push(item);
+    }
+
+    let rightY = minY;
+    for (const { ext, links } of outGroups.values()) {
+      const parentMod = ext.parentId ? this._graph.getNode(ext.parentId) : null;
+      const stubId = `__ext_out:${ext.id}`;
+      const stub = {
+        id: stubId,
+        targetRealId: ext.id,
+        targetScopeId: ext.parentId ?? null,
+        kind: 'external_ref',
+        title: ext.title,
+        subtitle: parentMod ? `in ${parentMod.title}` : 'external target',
+        status: 'EXT',
+        badges: [parentMod ? parentMod.title : 'EXTERNAL', 'JUMP ↗'],
+        x: Math.round(maxX + 110),
+        y: Math.round(rightY),
+        width: stubW,
+        height: stubH,
+        inputs: [{ id: 'in', label: 'in', dir: 'in', dataType: 'call' }],
+        outputs: [],
+        isBoundaryStub: true,
+      };
+      stubs.push(stub);
+      nodeMap.set(stubId, stub);
+      rightY += stubH + stubGap;
+
+      for (const item of links) {
+        edges.push({
+          id: `__be_out:${item.edge.id}`,
+          source: item.localNode.id,
+          sourcePort: item.edge.sourcePort || item.localNode.outputs?.[0]?.id || 'out',
+          target: stubId,
+          targetPort: 'in',
+          label: item.edge.label || 'CALLS',
+          kind: 'boundary',
+        });
+      }
+    }
+
+    return { stubs, edges, nodeMap };
+  }
+
+  _buildEdgeSvg(edge, virtualNodes = null) {
+    const src = this._graph.getNode(edge.source) || virtualNodes?.get(edge.source);
+    const dst = this._graph.getNode(edge.target) || virtualNodes?.get(edge.target);
     if (!src || !dst) return '';
     const p1 = this._portPosition(src, 'out', edge.sourcePort);
     const p2 = this._portPosition(dst, 'in', edge.targetPort);
@@ -880,13 +1122,23 @@ export class PrismaCanvas extends HTMLElement {
     const midX = Math.round((p1.x + p2.x) / 2);
     const midY = Math.round((p1.y + p2.y) / 2);
     const sel = edge.id === this._selectedEdgeId ? ' selected' : '';
+    const kindCls =
+      edge.kind === 'boundary'
+        ? ' edge-boundary'
+        : edge.kind === 'cabi'
+          ? ' edge-cabi'
+          : edge.kind === 'type_ref'
+            ? ' edge-type'
+            : edge.kind === 'call'
+              ? ' edge-call'
+              : '';
     const labelW = Math.max(44, edge.label.length * 7 + 16);
     const labelSvg = edge.label
       ? `<rect class="edge-label-bg" x="${midX - labelW / 2}" y="${midY - 10}" width="${labelW}" height="20" rx="6" />
          <text class="edge-label-text" x="${midX}" y="${midY}">${this._esc(edge.label)}</text>`
       : '';
     return `<g data-edge-id="${this._esc(edge.id)}">
-      <path class="edge-path${sel}" data-edge-hit="${this._esc(edge.id)}" d="${d}" marker-end="url(#prisma-arrow)" />
+      <path class="edge-path${kindCls}${sel}" data-edge-hit="${this._esc(edge.id)}" d="${d}" marker-end="url(#prisma-arrow)" />
       ${labelSvg}
     </g>`;
   }
@@ -895,15 +1147,27 @@ export class PrismaCanvas extends HTMLElement {
     const nodesLayer = this.shadowRoot?.querySelector('.nodes-layer');
     const edgesSvg = this.shadowRoot?.querySelector('svg.edges-layer .edges-group');
     if (!nodesLayer || !edgesSvg) return;
-    for (const n of this._graph.getChildren(this._scopeId)) {
+    const scopeNodes = this._graph.getChildren(this._scopeId);
+    for (const n of scopeNodes) {
       const el = nodesLayer.querySelector(`[data-node-id="${CSS.escape(n.id)}"]`);
       if (el) {
         el.style.left = `${n.x}px`;
         el.style.top = `${n.y}px`;
       }
     }
+    const boundary = this._computeBoundaryScene(scopeNodes);
+    for (const stub of boundary.stubs) {
+      const el = nodesLayer.querySelector(`[data-stub-id="${CSS.escape(stub.id)}"]`);
+      if (el) {
+        el.style.left = `${stub.x}px`;
+        el.style.top = `${stub.y}px`;
+      }
+    }
     const edges = this._graph.getEdgesForScope(this._scopeId);
-    edgesSvg.innerHTML = edges.map((e) => this._buildEdgeSvg(e)).join('');
+    edgesSvg.innerHTML = edges
+      .map((e) => this._buildEdgeSvg(e))
+      .concat(boundary.edges.map((e) => this._buildEdgeSvg(e, boundary.nodeMap)))
+      .join('');
   }
 
   _esc(s) {
@@ -916,28 +1180,43 @@ export class PrismaCanvas extends HTMLElement {
 
   _renderBlocklyView(scopeNode, lens) {
     const blocksHtml = scopeNode.blocks
-      .map(
-        (blk, idx) => `
-      <div class="ast-block" style="--blk-color: ${this._esc(blk.color || lens.accent)}" data-block-idx="${idx}">
+      .map((blk, idx) => {
+        const depth = Number.isInteger(blk.depth) && blk.depth > 0 ? Math.min(blk.depth, 6) : 0;
+        const argsHtml = (blk.args || [])
+          .map((arg, aIdx) => {
+            const text = String(arg);
+            if (this._readonly) {
+              return `<span class="ast-arg-chip">${this._esc(text)}</span>`;
+            }
+            const wideStyle = text.length > 42 ? ' style="flex:1 1 320px;"' : '';
+            return `<input class="ast-arg-input"${wideStyle} size="${Math.max(12, Math.min(84, text.length + 2))}" data-block-arg="${idx}:${aIdx}" value="${this._esc(text)}" />`;
+          })
+          .join('');
+        return `
+      <div class="ast-block" style="--blk-color: ${this._esc(blk.color || lens.accent)}; --blk-depth: ${depth}" data-depth="${depth}" data-block-idx="${idx}">
         <span class="ast-op">${this._esc(blk.op)}</span>
-        ${(blk.args || [])
-          .map(
-            (arg, aIdx) =>
-              `<input class="ast-arg-input" data-block-arg="${idx}:${aIdx}" value="${this._esc(arg)}" ${this._readonly ? 'disabled' : ''} />`
-          )
-          .join('')}
-      </div>`
-      )
+        ${argsHtml}
+      </div>`;
+      })
+      .join('');
+
+    const statusTone = scopeNode.status === 'proving' ? ' tone-proving' : '';
+    const badgesHtml = (scopeNode.badges || [])
+      .map((b) => `<span class="badge">${this._esc(b)}</span>`)
       .join('');
 
     return `
       <div class="blockly-view">
         <div class="blockly-header">
-          <div>
-            <div style="font-weight:700;font-size:15px;">${this._esc(scopeNode.title)}</div>
-            <div style="font-size:12px;color:var(--prisma-muted);margin-top:2px;">${this._esc(scopeNode.subtitle || 'Structured Level-2 Blockly AST')}</div>
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-weight:700;font-size:15px;">${this._esc(scopeNode.title)}</span>
+              ${scopeNode.status ? `<span class="node-status${statusTone}">${this._esc(scopeNode.status)}</span>` : ''}
+            </div>
+            <div style="font-family:var(--prisma-mono);font-size:12px;color:var(--prisma-muted);margin-top:4px;word-break:break-word;">${this._esc(scopeNode.subtitle || 'Structured Level-2 Blockly AST')}</div>
+            ${badgesHtml ? `<div class="badge-row" style="margin-top:6px;">${badgesHtml}</div>` : ''}
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;flex-shrink:0;">
             ${!this._readonly ? `<button class="btn" data-action="add-block">+ Add Block</button>` : ''}
             <button class="btn btn-primary" data-action="zoom-up">↑ Back to Flow</button>
           </div>
@@ -1015,6 +1294,7 @@ export class PrismaCanvas extends HTMLElement {
     const scopeNodes = this._graph.getChildren(this._scopeId);
     const scopeEdges = this._graph.getEdgesForScope(this._scopeId);
     const isBlockly = this._isBlocklyScope();
+    const boundary = isBlockly ? { stubs: [], edges: [], nodeMap: new Map() } : this._computeBoundaryScene(scopeNodes);
 
     const crumbsHtml = crumbs
       .map((c, idx) => {
@@ -1028,6 +1308,7 @@ export class PrismaCanvas extends HTMLElement {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
         const sel = n.id === this._selectedNodeId ? ' selected' : '';
         const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
+        const statusTone = n.status === 'proving' ? ' tone-proving' : '';
         const drillable = this._graph.canDrillInto(n.id);
         const inPorts = n.inputs
           .map((p, idx) => {
@@ -1055,12 +1336,12 @@ export class PrismaCanvas extends HTMLElement {
             <div class="node-header">
               <div class="node-title-wrap">
                 <span class="node-icon">${this._esc(kindMeta.icon)}</span>
-                <span class="node-title">${this._esc(n.title)}</span>
+                <span class="node-title" title="${this._esc(n.title)}">${this._esc(n.title)}</span>
               </div>
-              ${n.status ? `<span class="node-status">${this._esc(n.status)}</span>` : ''}
+              ${n.status ? `<span class="node-status${statusTone}">${this._esc(n.status)}</span>` : ''}
             </div>
             <div class="node-body">
-              <div class="node-subtitle">${this._esc(n.subtitle)}</div>
+              <div class="node-subtitle" title="${this._esc(n.subtitle)}">${this._esc(n.subtitle)}</div>
               <div class="badge-row">
                 ${n.badges.slice(0, 3).map((b) => `<span class="badge">${this._esc(b)}</span>`).join('')}
                 ${drillable ? `<button class="drill-hint" data-drill-btn="${this._esc(n.id)}">Drill ↘</button>` : ''}
@@ -1070,7 +1351,48 @@ export class PrismaCanvas extends HTMLElement {
       })
       .join('');
 
-    const edgesHtml = scopeEdges.map((e) => this._buildEdgeSvg(e)).join('');
+    const stubsHtml = boundary.stubs
+      .map((s) => {
+        const kindMeta = lens.nodeKinds[s.kind] || { color: '#94a3b8', icon: '↗' };
+        const inPorts = s.inputs
+          .map(
+            (p) =>
+              `<span class="port port-in" title="in: ${this._esc(p.label)}" style="top:calc(50% - 6px);pointer-events:none;"></span>`
+          )
+          .join('');
+        const outPorts = s.outputs
+          .map(
+            (p) =>
+              `<span class="port port-out" title="out: ${this._esc(p.label)}" style="top:calc(50% - 6px);pointer-events:none;"></span>`
+          )
+          .join('');
+        return `
+          <div class="node-card boundary-stub" data-stub-id="${this._esc(s.id)}"
+               data-jump-scope="${this._esc(s.targetScopeId ?? '')}"
+               data-jump-node="${this._esc(s.targetRealId ?? '')}"
+               style="left:${s.x}px;top:${s.y}px;width:${s.width}px;height:${s.height}px;--node-color:${this._esc(kindMeta.color)}">
+            ${inPorts}${outPorts}
+            <div class="node-header">
+              <div class="node-title-wrap">
+                <span class="node-icon">${this._esc(kindMeta.icon)}</span>
+                <span class="node-title">${this._esc(s.title)}</span>
+              </div>
+              <span class="node-status">${this._esc(s.status)}</span>
+            </div>
+            <div class="node-body">
+              <div class="node-subtitle">${this._esc(s.subtitle)}</div>
+              <div class="badge-row">
+                ${s.badges.map((b) => `<span class="badge">${this._esc(b)}</span>`).join('')}
+              </div>
+            </div>
+          </div>`;
+      })
+      .join('');
+
+    const edgesHtml = scopeEdges
+      .map((e) => this._buildEdgeSvg(e))
+      .concat(boundary.edges.map((e) => this._buildEdgeSvg(e, boundary.nodeMap)))
+      .join('');
 
     const viewportContent = isBlockly
       ? this._renderBlocklyView(this._currentScopeNode(), lens)
@@ -1084,7 +1406,7 @@ export class PrismaCanvas extends HTMLElement {
             </defs>
             <g class="edges-group">${edgesHtml}</g>
           </svg>
-          <div class="nodes-layer">${nodesHtml}</div>
+          <div class="nodes-layer">${nodesHtml}${stubsHtml}</div>
         </div>`;
 
     const shellClass = this._inspectorOpen ? 'shell mobile-inspector-open' : 'shell inspector-closed';
@@ -1117,7 +1439,7 @@ export class PrismaCanvas extends HTMLElement {
         </aside>
 
         <footer class="statusbar">
-          <span>${this._esc(levelMeta.label)} · ${isBlockly ? `${this._currentScopeNode().blocks.length} AST blocks` : `${scopeNodes.length} nodes · ${scopeEdges.length} edges`}</span>
+          <span>${this._esc(levelMeta.label)} · ${isBlockly ? `${this._currentScopeNode().blocks.length} AST blocks` : `${scopeNodes.length} nodes · ${scopeEdges.length} internal${boundary.edges.length > 0 ? ` · ${boundary.edges.length} boundary` : ''} edges`}</span>
           <span>${this._pendingWire ? `Wiring from ${this._esc(this._pendingWire.nodeId)} — click an input port` : `Zoom: `}<strong data-zoom-readout>${Math.round(this._zoom * 100)}%</strong></span>
         </footer>
       </div>
@@ -1239,8 +1561,27 @@ export class PrismaCanvas extends HTMLElement {
       });
     });
 
+    // Boundary stub click/dblclick jumps to external module and highlights symbol
+    root.querySelectorAll('.boundary-stub').forEach((stubEl) => {
+      stubEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      stubEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const targetScope = stubEl.getAttribute('data-jump-scope');
+        const targetNode = stubEl.getAttribute('data-jump-node');
+        if (!targetNode) return;
+        if (targetScope) {
+          this.drillInto(targetScope);
+        } else {
+          this.drillInto(null);
+        }
+        this._selectedNodeId = targetNode;
+        this._render();
+        this.highlightNode(targetNode, 1800);
+      });
+    });
+
     // Node selection, drag, and double-click drill-down
-    root.querySelectorAll('.node-card').forEach((card) => {
+    root.querySelectorAll('.node-card[data-node-id]').forEach((card) => {
       const nodeId = card.getAttribute('data-node-id');
       card.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.port') || e.target.closest('.drill-hint')) return;

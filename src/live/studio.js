@@ -247,6 +247,15 @@ function flushStudioRender() {
     state.dirtyPayload = false;
     payloadPreEl.textContent = JSON.stringify(state.events[state.selectedEventIdx], null, 2);
   }
+  if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
+    const target = state.pendingDrill;
+    state.pendingDrill = null;
+    if (typeof canvas.flushCdcRender === 'function') {
+      canvas.flushCdcRender();
+    }
+    canvas.drillInto(target);
+    renderModuleTree();
+  }
   updateTelemetry();
   if (state.lastAnnounce) {
     announce(state.lastAnnounce);
@@ -385,7 +394,11 @@ for (const lens of listLenses()) {
 const urlParams = new URLSearchParams(window.location.search);
 const initialLens = urlParams.get('lens') || 'telos-workspace';
 const initialStream = urlParams.get('stream');
+const initialDrill = urlParams.get('drill');
 const autoSimulate = urlParams.get('simulate') === '1';
+if (initialDrill) {
+  state.pendingDrill = initialDrill;
+}
 
 lensSelect.value = SAMPLE_DATASETS[initialLens] ? initialLens : 'telos-workspace';
 if (initialStream) {
@@ -492,4 +505,8 @@ if (initialStream) {
   cdcClient.connect(initialStream, '');
 } else if (autoSimulate) {
   startSimulation();
+} else if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
+  canvas.drillInto(state.pendingDrill);
+  state.pendingDrill = null;
+  renderModuleTree();
 }

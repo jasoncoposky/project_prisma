@@ -36,6 +36,18 @@ function extractNodeMeta(ev) {
     : [{ id: 'out', label: 'out', dir: 'out', dataType: 'any' }];
   const blocks = Array.isArray(payload.blocks) ? payload.blocks : [];
 
+  const width = Number.isFinite(payload.width)
+    ? Number(payload.width)
+    : kind === 'function' || kind === 'generic_fn'
+      ? 268
+      : kind === 'struct' || kind === 'enum'
+        ? 224
+        : 236;
+  const maxPorts = Math.max(inputs.length, outputs.length);
+  const height = Number.isFinite(payload.height)
+    ? Number(payload.height)
+    : Math.max(112, 62 + maxPorts * 18);
+
   return {
     id,
     parentId,
@@ -45,6 +57,8 @@ function extractNodeMeta(ev) {
     subtitle,
     status,
     badges,
+    width,
+    height,
     inputs,
     outputs,
     blocks,
@@ -92,6 +106,10 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
           subtitle: meta.subtitle || existing.subtitle,
           status: meta.status || existing.status,
           badges: meta.badges.length > 0 ? meta.badges : existing.badges,
+          inputs: Array.isArray(ev.payload?.inputs) ? meta.inputs : existing.inputs,
+          outputs: Array.isArray(ev.payload?.outputs) ? meta.outputs : existing.outputs,
+          width: meta.width,
+          height: meta.height,
           blocks: meta.blocks.length > 0 ? meta.blocks : existing.blocks,
           props: meta.props,
         },
@@ -241,6 +259,12 @@ export function applyCdcEventToGraph(graph, ev, { autoLayoutNew = true } = {}) {
         },
         { recordHistory: false }
       );
+      if (payload.propagateChildren === true && payload.status) {
+        const nextStatus = String(payload.status);
+        for (const child of graph.getChildren(targetId)) {
+          graph.updateNode(child.id, { status: nextStatus }, { recordHistory: false });
+        }
+      }
       return { changed: true, touchedNodeId: targetId, touchedEdgeId: null, action: 'annotateNode' };
     }
     return { changed: false, touchedNodeId: null, touchedEdgeId: null, action: 'kvEvent' };

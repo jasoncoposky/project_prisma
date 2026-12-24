@@ -249,6 +249,37 @@ export class PrismaGraph {
     return out;
   }
 
+  /**
+   * Returns cross-scope edges entering or leaving a drilled scope (`parentId !== null`),
+   * pairing each boundary edge with its external endpoint node and local endpoint node.
+   */
+  getBoundaryConnections(parentId = null) {
+    if (parentId === null) {
+      return { incoming: [], outgoing: [] };
+    }
+    const visible = new Set(this.getChildren(parentId).map((n) => n.id));
+    const incoming = [];
+    const outgoing = [];
+    for (const e of this.edges.values()) {
+      const srcLocal = visible.has(e.source);
+      const dstLocal = visible.has(e.target);
+      if (!srcLocal && dstLocal) {
+        const externalNode = this.nodes.get(e.source);
+        const localNode = this.nodes.get(e.target);
+        if (externalNode && localNode && externalNode.parentId !== parentId) {
+          incoming.push({ edge: e, externalNode, localNode });
+        }
+      } else if (srcLocal && !dstLocal) {
+        const localNode = this.nodes.get(e.source);
+        const externalNode = this.nodes.get(e.target);
+        if (localNode && externalNode && externalNode.parentId !== parentId) {
+          outgoing.push({ edge: e, localNode, externalNode });
+        }
+      }
+    }
+    return { incoming, outgoing };
+  }
+
   addNode(raw, { recordHistory = true } = {}) {
     const norm = normalizeNode(raw, this.nodes.size);
     if (this.nodes.has(norm.id)) {
@@ -395,10 +426,19 @@ export class PrismaGraph {
     }
 
     const columns = new Map();
-    for (const n of scopeNodes) {
-      const col = rank.get(n.id) ?? 0;
-      if (!columns.has(col)) columns.set(col, []);
-      columns.get(col).push(n);
+    if (scopeEdges.length === 0 && scopeNodes.length >= 4) {
+      const colCount = scopeNodes.length >= 9 ? 3 : 2;
+      scopeNodes.forEach((n, idx) => {
+        const col = idx % colCount;
+        if (!columns.has(col)) columns.set(col, []);
+        columns.get(col).push(n);
+      });
+    } else {
+      for (const n of scopeNodes) {
+        const col = rank.get(n.id) ?? 0;
+        if (!columns.has(col)) columns.set(col, []);
+        columns.get(col).push(n);
+      }
     }
 
     const sortedCols = Array.from(columns.keys()).sort((a, b) => a - b);
