@@ -34,14 +34,13 @@ Prisma Studio provides a full human-in-the-loop visual IDE backed directly by re
 
 | Method & Path | Description |
 | :--- | :--- |
-| `GET /api/health` | Bridge health, workspace root, `telos` binary status, and CDC relay upstream |
-| `GET /api/workspaces` | Discover all directories containing `telos.workspace.json` under `--root` |
+| `GET /api/studio/health` | Bridge health, workspace root, `telos` binary status, and CDC relay upstream |
+| `GET /api/workspaces/discover` | Discover all directories containing `telos.workspace.json` under `--root` |
 | `POST /api/workspace/open` | Load a workspace directory into a canonical `PrismaGraph` (via `telos-codec.js`) |
-| `POST /api/workspace/create` | Scaffold a new Telos workspace directory + initial `.telos` module |
+| `POST /api/workspace/new` | Scaffold a new Telos workspace directory + initial `.telos` module |
 | `POST /api/workspace/save` | Losslessly serialize modified modules & manifest back to `.telos` files on disk |
 | `POST /api/workspace/verify` | Execute `telos ws verify` on the workspace and return structured Z3/borrow/typecheck diagnostics |
-| `POST /api/workspace/build` | Execute `telos ws build` (with optional LTO / opt level / emit target) |
-| `GET /api/cdc/events` | Proxy SSE stream from `morphe_cdc_relay` for live agent mutations |
+| `GET /api/cdc/*` | Proxy SSE & replay endpoints from `morphe_cdc_relay` for live agent mutations |
 
 ---
 
