@@ -21,13 +21,16 @@ export function genBlockId(prefix = 'blk') {
 
 const CONTAINER_DEFAULT_SLOTS = {
   IF: () => ({ then: [], else: [] }),
+  PEP_IF: () => ({ then: [], else: [] }),
   WHILE: () => ({ body: [] }),
   MATCH: () => ({ arms: [{ id: genBlockId('arm'), tag: 'Ok', binding: 'v', body: [] }] }),
   WITH_LOCK: () => ({ body: [] }),
   WITH_READ_LOCK: () => ({ body: [] }),
   WITH_WRITE_LOCK: () => ({ body: [] }),
+  WHEN: () => ({ body: [] }),
   ALL_OF: () => ({ body: [] }),
   ANY_OF: () => ({ body: [] }),
+  NOT: () => ({ body: [] }),
 };
 
 export function isContainerBlockOp(op) {
@@ -433,7 +436,7 @@ export class PrismaGraph {
     if (this.hasChildren(nodeId) || (Array.isArray(node.blocks) && node.blocks.length > 0)) {
       return true;
     }
-    return ['module', 'function', 'policy_group', 'rule', 'active_object', 'handler'].includes(node.kind);
+    return ['module', 'function', 'policy_set', 'rule', 'obligation', 'active_object', 'handler'].includes(node.kind);
   }
 
   getBreadcrumbs(scopeId = null) {

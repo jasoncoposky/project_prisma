@@ -89,7 +89,8 @@ When you drill into a Level-1 module, Prisma automatically synthesizes **dashed 
 | **Solid indigo line (`CALLS`)** | Internal function-to-function call within the current module |
 | **Solid cyan line (`TYPE`)** | Struct/enum type reference used by a function signature or body |
 | **Dashed slate line** | Cross-module boundary call or type reference connected to an `EXT` stub |
-| **Dashed amber line** | Public C-ABI entry edge from `C-ABI Host (extern "C")` into an `(export_c true)` function |
+| **Dashed amber line** | Public C-ABI entry edge from `C-ABI Host (extern "C")` into an `(export_c true)` function, or **`SHADOW`** dry-run policy binding in `lithos-pep` |
+| **Solid green line (`ENFORCING`)** | Active fail-closed PolicySet → PolicyGroup binding in `lithos-pep` (click label to toggle `ENFORCING ↔ SHADOW`) |
 
 ---
 

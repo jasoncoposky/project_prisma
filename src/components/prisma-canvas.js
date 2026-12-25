@@ -4,6 +4,7 @@ import { SAMPLE_DATASETS } from '../samples/datasets.js';
 import { applyCdcEventToGraph } from '../live/cdc-client.js';
 import {
   BLOCK_PALETTE,
+  getBlockPaletteForLens,
   createBlockTemplate,
   renderBlocklyEditorHtml,
   wireBlocklyEditorEvents,
@@ -232,6 +233,17 @@ svg.edges-layer {
   stroke-dasharray: 5 4;
 }
 
+.edge-path.edge-enforcing {
+  stroke: #22c55e;
+  stroke-width: 2.6;
+}
+
+.edge-path.edge-shadow {
+  stroke: #f59e0b;
+  stroke-width: 2.4;
+  stroke-dasharray: 6 4;
+}
+
 .node-card.boundary-stub {
   background: linear-gradient(180deg, rgba(15, 23, 42, 0.86), rgba(11, 15, 25, 0.86));
   border-style: dashed;
@@ -250,10 +262,25 @@ svg.edges-layer {
   border-color: rgba(245, 158, 11, 0.4);
 }
 
+.edge-label-group {
+  pointer-events: all;
+  cursor: pointer;
+}
+
 .edge-label-bg {
   fill: rgba(15, 23, 42, 0.9);
   stroke: rgba(148, 163, 184, 0.25);
   stroke-width: 1;
+}
+
+.edge-label-bg.edge-enforcing {
+  fill: rgba(20, 83, 45, 0.92);
+  stroke: #22c55e;
+}
+
+.edge-label-bg.edge-shadow {
+  fill: rgba(120, 53, 15, 0.92);
+  stroke: #f59e0b;
 }
 
 .edge-label-text {
@@ -1474,13 +1501,14 @@ export class PrismaCanvas extends HTMLElement {
     const cy = clientPos ? clientPos.y : rect.top + 80;
 
     if (this._isBlocklyScope() || blockTarget) {
-      const items = BLOCK_PALETTE.flatMap((g) =>
+      const palette = getBlockPaletteForLens(this._graph.lens);
+      const items = palette.flatMap((g) =>
         g.items.map((it) => ({ ...it, label: `${it.op} — ${it.label}` }))
       );
       showQuickAddPopover(this.shadowRoot, vp, {
         clientX: cx,
         clientY: cy,
-        title: 'Add statement block',
+        title: this._graph.lens === 'lithos-pep' ? 'Add PEP rule block' : 'Add statement block',
         items,
         onPick: (picked) => {
           this.addBlockOfKind(picked.op, blockTarget || { parentBlockId: null, slot: 'root', index: -1 });
@@ -1515,8 +1543,15 @@ export class PrismaCanvas extends HTMLElement {
     try {
       const dst = this._graph.getNode(dstNodeId);
       const src = this._graph.getNode(srcNodeId);
-      const kind = lvl === 0 && this._graph.lens === 'telos-workspace' ? 'import' : lvl === 1 ? 'call' : 'flow';
-      const label = kind === 'import' ? `import as ${src?.title || srcNodeId}` : kind === 'call' ? 'calls' : 'link';
+      let kind = lvl === 0 && this._graph.lens === 'telos-workspace' ? 'import' : lvl === 1 ? 'call' : 'flow';
+      let label = kind === 'import' ? `import as ${src?.title || srcNodeId}` : kind === 'call' ? 'calls' : 'link';
+      if (this._graph.lens === 'lithos-pep' && src?.kind === 'policy_set' && dst?.kind === 'policy_group') {
+        kind = 'enforcing';
+        label = 'ENFORCING';
+      } else if (this._graph.lens === 'lithos-pep' && lvl === 1) {
+        kind = 'flow';
+        label = 'next';
+      }
       const edge = this._graph.addEdge({
         id: `e_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`,
         source: srcNodeId,
@@ -1755,6 +1790,22 @@ export class PrismaCanvas extends HTMLElement {
     this._applyTransform();
   }
 
+  fitToView() {
+    return this.zoomToFit();
+  }
+
+  autoLayout() {
+    this._graph.autoLayout(this._scopeId);
+    this._render();
+    this.zoomToFit();
+    this._emit('prisma-change', { reason: 'autoLayout', revision: this._graph.revision, graph: this.exportGraph() });
+  }
+
+  rerender({ fit = false } = {}) {
+    this._render();
+    if (fit) this.zoomToFit();
+  }
+
   // ---- Internal Helpers ----
 
   _emit(name, detail) {
@@ -1772,7 +1823,7 @@ export class PrismaCanvas extends HTMLElement {
     if (hasChildNodes) return false;
     if (Array.isArray(scopeNode.blocks) && scopeNode.blocks.length > 0) return true;
     const lvl = this._graph.getScopeLevel(this._scopeId);
-    return lvl >= 2 || ['function', 'rule', 'handler'].includes(scopeNode.kind);
+    return lvl >= 2 || ['function', 'rule', 'obligation', 'handler'].includes(scopeNode.kind);
   }
 
   _applyTransform() {
@@ -2273,15 +2324,21 @@ export class PrismaCanvas extends HTMLElement {
         ? ' edge-boundary'
         : edge.kind === 'cabi'
           ? ' edge-cabi'
-          : edge.kind === 'type_ref'
-            ? ' edge-type'
-            : edge.kind === 'call'
-              ? ' edge-call'
-              : '';
+          : edge.kind === 'enforcing'
+            ? ' edge-enforcing'
+            : edge.kind === 'shadow'
+              ? ' edge-shadow'
+              : edge.kind === 'type_ref'
+                ? ' edge-type'
+                : edge.kind === 'call'
+                  ? ' edge-call'
+                  : '';
     const labelW = Math.max(44, edge.label.length * 7 + 16);
     const labelSvg = edge.label
-      ? `<rect class="edge-label-bg" x="${midX - labelW / 2}" y="${midY - 10}" width="${labelW}" height="20" rx="6" />
-         <text class="edge-label-text" x="${midX}" y="${midY}">${this._esc(edge.label)}</text>`
+      ? `<g class="edge-label-group" data-edge-label="${this._esc(edge.id)}">
+           <rect class="edge-label-bg${kindCls}" x="${midX - labelW / 2}" y="${midY - 10}" width="${labelW}" height="20" rx="6" />
+           <text class="edge-label-text" x="${midX}" y="${midY}">${this._esc(edge.label)}</text>
+         </g>`
       : '';
     return `<g data-edge-id="${this._esc(edge.id)}">
       <path class="edge-path${kindCls}${sel}" data-edge-hit="${this._esc(edge.id)}" d="${d}" marker-end="url(#prisma-arrow)" />
@@ -2365,12 +2422,15 @@ export class PrismaCanvas extends HTMLElement {
     const diagNodeNames = new Set(
       (this._diagnostics || []).map((d) => d.module || '').filter(Boolean)
     );
+    const diagNodeIds = new Set(
+      (this._diagnostics || []).map((d) => d.nodeId || '').filter(Boolean)
+    );
     const nodesHtml = scopeNodes
       .map((n) => {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
         const sel = this._selectedNodeIds.has(n.id) ? ' selected' : '';
         const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
-        const diagCls = diagNodeNames.has(n.title) ? ' has-diag' : '';
+        const diagCls = diagNodeNames.has(n.title) || diagNodeIds.has(n.id) ? ' has-diag' : '';
         const statusTone = n.status === 'proving' ? ' tone-proving' : '';
         const drillable = this._graph.canDrillInto(n.id);
         const inPorts = n.inputs
@@ -2703,6 +2763,33 @@ export class PrismaCanvas extends HTMLElement {
       });
     });
 
+    root.querySelectorAll('[data-edge-label]').forEach((lblEl) => {
+      lblEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      lblEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const eid = lblEl.getAttribute('data-edge-label');
+        const edge = eid ? this._graph.edges.get(eid) : null;
+        if (!edge) return;
+        this._selectedEdgeId = eid;
+        this._selectedNodeIds.clear();
+        this._selectedNodeId = null;
+        if (
+          !this._readonly &&
+          this._graph.lens === 'lithos-pep' &&
+          (edge.kind === 'enforcing' || edge.kind === 'shadow')
+        ) {
+          const nextMode = edge.kind === 'shadow' ? 'enforcing' : 'shadow';
+          this._graph.updateEdge(eid, {
+            kind: nextMode,
+            label: nextMode === 'shadow' ? 'SHADOW' : 'ENFORCING',
+          });
+          this._emit('prisma-change', { reason: 'toggleEdgeMode', edgeId: eid, revision: this._graph.revision, graph: this.exportGraph() });
+        }
+        this._render();
+        this._emitSelection();
+      });
+    });
+
     root.querySelectorAll('[data-edge-hit]').forEach((pathEl) => {
       pathEl.addEventListener('pointerdown', (e) => e.stopPropagation());
       pathEl.addEventListener('click', (e) => {
@@ -2843,7 +2930,7 @@ export class PrismaCanvas extends HTMLElement {
 
     if (vp && !this._isBlocklyScope()) {
       vp.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-hit]') || e.target.closest('.empty-scope-card')) return;
+        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-hit]') || e.target.closest('[data-edge-label]') || e.target.closest('.empty-scope-card')) return;
         closeFloatingMenus(root);
 
         const wantPan = e.button === 1 || this._spaceDown || (e.button === 0 && this._toolMode === 'pan' && !e.shiftKey);
@@ -2881,7 +2968,7 @@ export class PrismaCanvas extends HTMLElement {
       });
 
       vp.addEventListener('dblclick', (e) => {
-        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu')) return;
+        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-label]') || e.target.closest('[data-edge-hit]')) return;
         this.openQuickAdd({ x: e.clientX, y: e.clientY });
       });
 

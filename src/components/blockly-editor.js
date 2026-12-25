@@ -40,9 +40,156 @@ export const BLOCK_PALETTE = [
   },
 ];
 
+export const LITHOS_PEP_BLOCK_PALETTE = [
+  {
+    group: 'Rule Guard & Logic',
+    items: [
+      { op: 'WHEN', label: 'When Guard', color: '#8b5cf6', desc: 'Top-level rule trigger predicate (IF rule matches)' },
+      { op: 'ALL_OF', label: 'All Of (AND)', color: '#7c3aed', desc: 'Every nested predicate must hold' },
+      { op: 'ANY_OF', label: 'Any Of (OR)', color: '#6366f1', desc: 'At least one nested predicate must hold' },
+      { op: 'NOT', label: 'Not (Negate)', color: '#ec4899', desc: 'Negate nested predicate' },
+    ],
+  },
+  {
+    group: 'Predicates',
+    items: [
+      { op: 'COMPARE', label: 'Compare Attr', color: '#0ea5e9', desc: 'Compare context attribute (eq, neq, gt, gte, lt, lte, prefix, in)' },
+      { op: 'EXISTS', label: 'Attr Exists', color: '#06b6d4', desc: 'Check if AVU or request attribute exists' },
+      { op: 'EXPR_CALL', label: 'Expr Call', color: '#14b8a6', desc: 'Call pure predicate function (e.g. csv_contains)' },
+    ],
+  },
+  {
+    group: 'Control Flow & PEP Actions',
+    items: [
+      { op: 'PEP_IF', label: 'If / Then / Else', color: '#38bdf8', desc: 'Branch policy action on predicate expression' },
+      { op: 'CALL_MSI', label: 'Call Microservice', color: '#f59e0b', desc: 'Invoke LithOS MSI (audit, WORM, trash, quota, tier)' },
+      { op: 'ALLOW', label: 'Allow Request', color: '#10b981', desc: 'Explicitly permit request' },
+      { op: 'DENY', label: 'Deny Request', color: '#ef4444', desc: 'Fail-closed deny with reason message' },
+      { op: 'BREAK_GLASS', label: 'Allow (Break-Glass)', color: '#f97316', desc: 'Emergency audited break-glass allow' },
+    ],
+  },
+];
+
+export function getBlockPaletteForLens(lensId) {
+  if (lensId === 'lithos-pep') return LITHOS_PEP_BLOCK_PALETTE;
+  return BLOCK_PALETTE;
+}
+
 export function createBlockTemplate(opKind) {
   const op = String(opKind || 'LET').toUpperCase();
   switch (op) {
+    case 'WHEN':
+      return {
+        id: genBlockId('when'), op: 'WHEN', color: '#8b5cf6',
+        fields: { label: 'rule matches' },
+        args: ['rule matches'],
+        slots: {
+          body: [
+            {
+              id: genBlockId('cmp'), op: 'COMPARE', color: '#0ea5e9',
+              fields: { field: 'branch.avu', key: 'phi', op: 'eq', value: 'true' },
+              args: ['branch.avu(phi)', 'eq', 'true'],
+              slots: null,
+            },
+          ],
+        },
+        _dirty: true,
+      };
+    case 'ALL_OF':
+      return {
+        id: genBlockId('all'), op: 'ALL_OF', color: '#7c3aed',
+        fields: { label: 'AND' },
+        args: ['AND'],
+        slots: { body: [] },
+        _dirty: true,
+      };
+    case 'ANY_OF':
+      return {
+        id: genBlockId('any'), op: 'ANY_OF', color: '#6366f1',
+        fields: { label: 'OR' },
+        args: ['OR'],
+        slots: { body: [] },
+        _dirty: true,
+      };
+    case 'NOT':
+      return {
+        id: genBlockId('not'), op: 'NOT', color: '#ec4899',
+        fields: { label: 'NOT' },
+        args: ['NOT'],
+        slots: { body: [] },
+        _dirty: true,
+      };
+    case 'COMPARE':
+      return {
+        id: genBlockId('cmp'), op: 'COMPARE', color: '#0ea5e9',
+        fields: { field: 'req.bool', key: 'transport_tls', op: 'eq', value: 'true' },
+        args: ['req.bool(transport_tls)', 'eq', 'true'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'EXISTS':
+      return {
+        id: genBlockId('ex'), op: 'EXISTS', color: '#06b6d4',
+        fields: { field: 'branch.avu', key: 'jurisdiction' },
+        args: ['branch.avu(jurisdiction)'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'EXPR_CALL':
+      return {
+        id: genBlockId('ecall'), op: 'EXPR_CALL', color: '#14b8a6',
+        fields: { fn: 'csv_contains', field: 'principal.avu', key: 'groups', rest: 'hipaa_clinicians' },
+        args: ['csv_contains', 'principal.avu(groups)', 'hipaa_clinicians'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'PEP_IF':
+      return {
+        id: genBlockId('pif'), op: 'PEP_IF', color: '#38bdf8',
+        fields: { cond: 'req.bool:transport_tls eq true' },
+        args: ['req.bool:transport_tls eq true'],
+        slots: {
+          then: [
+            { id: genBlockId('allow'), op: 'ALLOW', color: '#10b981', fields: {}, args: ['ALLOW'], slots: null },
+          ],
+          else: [
+            { id: genBlockId('deny'), op: 'DENY', color: '#ef4444', fields: { reason: 'TLS required' }, args: ['TLS required'], slots: null },
+          ],
+        },
+        _dirty: true,
+      };
+    case 'CALL_MSI':
+      return {
+        id: genBlockId('msi'), op: 'CALL_MSI', color: '#f59e0b',
+        fields: { msi: 'msi_emit_audit', args: 'NORMAL, policy_event' },
+        args: ['msi_emit_audit', 'NORMAL, policy_event'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'ALLOW':
+      return {
+        id: genBlockId('allow'), op: 'ALLOW', color: '#10b981',
+        fields: {},
+        args: ['ALLOW'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'DENY':
+      return {
+        id: genBlockId('deny'), op: 'DENY', color: '#ef4444',
+        fields: { reason: 'Access denied by policy' },
+        args: ['Access denied by policy'],
+        slots: null,
+        _dirty: true,
+      };
+    case 'BREAK_GLASS':
+      return {
+        id: genBlockId('bg'), op: 'BREAK_GLASS', color: '#f97316',
+        fields: { reason: 'Emergency override' },
+        args: ['BREAK_GLASS'],
+        slots: null,
+        _dirty: true,
+      };
     case 'LET':
       return {
         id: genBlockId('let'), op: 'LET', color: '#38bdf8',
@@ -163,6 +310,30 @@ function formatBlockSummaryPills(b) {
     `<button type="button" class="blk-pill ${cls}" data-inline-edit="${esc(fieldKey)}" data-block-id="${esc(b.id)}" title="Click to edit ${esc(fieldKey)}">${esc(text)}</button>`;
 
   switch (op) {
+    case 'WHEN':
+      return `<span class="blk-chip chip-inv">rule guard</span>${f.cond ? pill('cond', f.cond, 'pill-cond') : ''}`;
+    case 'ALL_OF':
+      return `<span class="blk-chip chip-inv">ALL (AND)</span>`;
+    case 'ANY_OF':
+      return `<span class="blk-chip chip-inv">ANY (OR)</span>`;
+    case 'NOT':
+      return `<span class="blk-chip chip-dec">NOT</span>`;
+    case 'COMPARE':
+      return `${pill('field', f.field || 'req.str', 'pill-ident')}<span class="blk-sep">(</span>${pill('key', f.key || '', 'pill-type')}<span class="blk-sep">)</span>${pill('op', f.op || 'eq', 'pill-cond')}${pill('value', f.value ?? '', 'pill-expr')}`;
+    case 'EXISTS':
+      return `${pill('field', f.field || 'branch.avu', 'pill-ident')}<span class="blk-sep">(</span>${pill('key', f.key || '', 'pill-type')}<span class="blk-sep">)</span>`;
+    case 'EXPR_CALL':
+      return `${pill('fn', f.fn || 'csv_contains', 'pill-ident')}<span class="blk-sep">(</span>${pill('field', f.field || 'principal.avu', 'pill-type')}<span class="blk-sep">:</span>${pill('key', f.key || '', 'pill-type')}<span class="blk-sep">,</span>${pill('rest', f.rest || '', 'pill-expr')}<span class="blk-sep">)</span>`;
+    case 'PEP_IF':
+      return pill('cond', f.cond || b.args?.[0] || 'all predicates hold', 'pill-cond');
+    case 'CALL_MSI':
+      return `${pill('msi', f.msi || 'msi_emit_audit', 'pill-ident')}<span class="blk-sep">(</span>${pill('args', f.args ?? '', 'pill-expr')}<span class="blk-sep">)</span>`;
+    case 'ALLOW':
+      return `<span class="blk-chip chip-inv">PERMIT REQUEST</span>`;
+    case 'DENY':
+      return `${pill('reason', f.reason || b.args?.[0] || 'Access denied', 'pill-expr')}`;
+    case 'BREAK_GLASS':
+      return `<span class="blk-chip chip-dec">BREAK-GLASS ALLOW</span>${f.reason ? pill('reason', f.reason, 'pill-expr') : ''}`;
     case 'LET': {
       let name = f.name;
       let type = f.type;
@@ -228,7 +399,7 @@ function renderScopeAddButton(parentBlockId, slotName, label) {
   `;
 }
 
-function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, diagByPath, depth }) {
+function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, diagByPath, depth, lensId }) {
   let html = renderDropSlot(parentBlockId, slotName, 0);
   for (let i = 0; i < blocks.length; ++i) {
     html += renderSingleBlock(blocks[i], {
@@ -239,27 +410,29 @@ function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, dia
       selectedBlockId,
       diagByPath,
       depth,
+      lensId,
     });
     html += renderDropSlot(parentBlockId, slotName, i + 1);
   }
   return html;
 }
 
-function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, selectedBlockId, diagByPath, depth }) {
+function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, selectedBlockId, diagByPath, depth, lensId }) {
   const op = String(b.op || 'RAW').toUpperCase();
   const isContainer = Boolean(b.slots);
   const isSelected = b.id === selectedBlockId;
   const diags = b.jsonPath && diagByPath.has(b.jsonPath) ? diagByPath.get(b.jsonPath) : [];
   const hasErr = diags.length > 0;
   const accent = b.color || '#38bdf8';
+  const isLithos = lensId === 'lithos-pep';
 
   const toolbarHtml = `
     <div class="blk-actions" aria-label="Block actions">
       <button type="button" class="blk-act" data-blk-act="up" data-block-id="${esc(b.id)}" ${index === 0 ? 'disabled' : ''} title="Move up (Alt+↑)">↑</button>
       <button type="button" class="blk-act" data-blk-act="down" data-block-id="${esc(b.id)}" ${index >= siblingCount - 1 ? 'disabled' : ''} title="Move down (Alt+↓)">↓</button>
       <button type="button" class="blk-act" data-blk-act="dup" data-block-id="${esc(b.id)}" title="Duplicate (Ctrl+D)">⧉</button>
-      <button type="button" class="blk-act" data-blk-act="wrap-if" data-block-id="${esc(b.id)}" title="Wrap in IF">IF</button>
-      <button type="button" class="blk-act" data-blk-act="wrap-while" data-block-id="${esc(b.id)}" title="Wrap in WHILE">↻</button>
+      <button type="button" class="blk-act" data-blk-act="${isLithos ? 'wrap-pep-if' : 'wrap-if'}" data-block-id="${esc(b.id)}" title="Wrap in IF">IF</button>
+      ${isLithos ? '' : `<button type="button" class="blk-act" data-blk-act="wrap-while" data-block-id="${esc(b.id)}" title="Wrap in WHILE">↻</button>`}
       <button type="button" class="blk-act danger" data-blk-act="del" data-block-id="${esc(b.id)}" title="Delete (Del)">×</button>
     </div>
   `;
@@ -296,13 +469,13 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
 
   let bodyHtml = '';
   if (!b.collapsed) {
-    if (op === 'IF' && b.slots.then) {
+    if ((op === 'IF' || op === 'PEP_IF') && b.slots.then) {
       bodyHtml = `
         <div class="cblock-branch">
           <div class="cblock-branch-label">THEN</div>
           <div class="cblock-rail">
             <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="then">
-              ${renderBlockList(b.slots.then, { parentBlockId: b.id, slotName: 'then', selectedBlockId, diagByPath, depth: depth + 1 })}
+              ${renderBlockList(b.slots.then, { parentBlockId: b.id, slotName: 'then', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
               ${renderScopeAddButton(b.id, 'then', 'THEN')}
             </div>
           </div>
@@ -311,7 +484,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
           <div class="cblock-branch-label branch-else">ELSE</div>
           <div class="cblock-rail">
             <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="else">
-              ${renderBlockList(b.slots.else || [], { parentBlockId: b.id, slotName: 'else', selectedBlockId, diagByPath, depth: depth + 1 })}
+              ${renderBlockList(b.slots.else || [], { parentBlockId: b.id, slotName: 'else', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
               ${renderScopeAddButton(b.id, 'else', 'ELSE')}
             </div>
           </div>
@@ -325,7 +498,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
             <div class="cblock-branch-label branch-arm">ARM ${esc(arm.tag)}(${esc(arm.binding || '_')})</div>
             <div class="cblock-rail">
               <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="arm:${esc(arm.id)}">
-                ${renderBlockList(arm.body || [], { parentBlockId: b.id, slotName: `arm:${arm.id}`, selectedBlockId, diagByPath, depth: depth + 1 })}
+                ${renderBlockList(arm.body || [], { parentBlockId: b.id, slotName: `arm:${arm.id}`, selectedBlockId, diagByPath, depth: depth + 1, lensId })}
                 ${renderScopeAddButton(b.id, `arm:${arm.id}`, arm.tag)}
               </div>
             </div>
@@ -337,7 +510,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
       bodyHtml = `
         <div class="cblock-rail">
           <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="body">
-            ${renderBlockList(b.slots.body || [], { parentBlockId: b.id, slotName: 'body', selectedBlockId, diagByPath, depth: depth + 1 })}
+            ${renderBlockList(b.slots.body || [], { parentBlockId: b.id, slotName: 'body', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
             ${renderScopeAddButton(b.id, 'body', op)}
           </div>
         </div>
@@ -383,35 +556,46 @@ export function renderBlocklyEditorHtml({
     diagByPath.get(jp).push(d);
   }
 
+  const isTelos = lens?.id === 'telos-workspace';
+  const isLithos = lens?.id === 'lithos-pep';
   const p = scopeNode.props || {};
   const params = Array.isArray(p.params) ? p.params : [];
-  const sigText = params.length > 0 || p.retType
-    ? `fn ${scopeNode.title}(${params.map((x) => `${x.name}: ${x.type}`).join(', ')}) -> ${p.retType || 'void'}`
-    : `${scopeNode.title}${scopeNode.subtitle ? ` — ${scopeNode.subtitle}` : ''}`;
+  const sigText = isLithos
+    ? `rule ${p.ruleId || scopeNode.title} · ON ${p.op || 'Open'} (${p.phase || 'Pre'}) · P${p.priority ?? 100}`
+    : params.length > 0 || p.retType
+      ? `fn ${scopeNode.title}(${params.map((x) => `${x.name}: ${x.type}`).join(', ')}) -> ${p.retType || 'void'}`
+      : `${scopeNode.title}${scopeNode.subtitle ? ` — ${scopeNode.subtitle}` : ''}`;
 
   const effects = Array.isArray(p.effects) ? p.effects : [];
   const reqs = Array.isArray(p.requires) ? p.requires : [];
   const enss = Array.isArray(p.ensures) ? p.ensures : [];
   const dec = p.decreases || '';
 
-  const isTelos = lens?.id === 'telos-workspace';
-  const ribbonChips = [
-    ...(effects.length > 0
-      ? effects.map((e) => `<span class="ribbon-chip chip-eff">${esc(e)}</span>`)
-      : isTelos
-        ? ['<span class="ribbon-chip chip-pure">pure</span>']
-        : []),
-    ...reqs.map((r) => `<span class="ribbon-chip chip-req">requires ${esc(r)}</span>`),
-    ...enss.map((e) => `<span class="ribbon-chip chip-ens">ensures ${esc(e)}</span>`),
-    ...(dec ? [`<span class="ribbon-chip chip-dec">decreases ${esc(dec)}</span>`] : []),
-  ].join('');
+  const ribbonChips = isLithos
+    ? [
+        `<span class="ribbon-chip chip-eff">op: ${esc(p.op || 'Open')}</span>`,
+        `<span class="ribbon-chip chip-req">phase: ${esc(p.phase || 'Pre')}</span>`,
+        `<span class="ribbon-chip chip-ens">priority: ${esc(p.priority ?? 100)}</span>`,
+      ].join('')
+    : [
+        ...(effects.length > 0
+          ? effects.map((e) => `<span class="ribbon-chip chip-eff">${esc(e)}</span>`)
+          : isTelos
+            ? ['<span class="ribbon-chip chip-pure">pure</span>']
+            : []),
+        ...reqs.map((r) => `<span class="ribbon-chip chip-req">requires ${esc(r)}</span>`),
+        ...enss.map((e) => `<span class="ribbon-chip chip-ens">ensures ${esc(e)}</span>`),
+        ...(dec ? [`<span class="ribbon-chip chip-dec">decreases ${esc(dec)}</span>`] : []),
+      ].join('');
 
   const statusTone =
-    scopeNode.status === 'VERIFIED' || scopeNode.status === 'PROVEN'
+    scopeNode.status === 'VERIFIED' || scopeNode.status === 'PROVEN' || scopeNode.status === 'ENFORCE'
       ? 'verified'
       : scopeNode.status === 'ERROR' || scopeNode.status === 'FAILED'
         ? 'error'
         : 'idle';
+
+  const backLabel = isLithos ? '↑ Back to PolicySet' : isTelos ? '↑ Back to Module' : '↑ Back Up';
 
   return `
     <div class="blockly-shell" data-scope-node="${esc(scopeNode.id)}">
@@ -423,7 +607,7 @@ export function renderBlocklyEditorHtml({
           </div>
           <div class="contract-ribbon-actions">
             <span class="contract-status" data-tone="${statusTone}">${esc(scopeNode.status || 'DRAFT')}</span>
-            <button type="button" class="ribbon-btn" data-blockly-zoom-up>↑ Back to Module</button>
+            <button type="button" class="ribbon-btn" data-blockly-zoom-up>${backLabel}</button>
           </div>
         </div>
         <div class="contract-chips">${ribbonChips}</div>
@@ -432,8 +616,8 @@ export function renderBlocklyEditorHtml({
       <div class="blockly-stack" data-parent-block="" data-slot="root">
         ${
           blocks.length === 0
-            ? `<div class="blockly-empty">No statements yet. Drag a block from the left palette or click <strong>+ Add block</strong> below.</div>`
-            : renderBlockList(blocks, { parentBlockId: null, slotName: 'root', selectedBlockId, diagByPath, depth: 0 })
+            ? `<div class="blockly-empty">No statements yet. Click <strong>+ Add block</strong> below or press <strong>Ctrl+K</strong> to add rule blocks.</div>`
+            : renderBlockList(blocks, { parentBlockId: null, slotName: 'root', selectedBlockId, diagByPath, depth: 0, lensId: lens?.id })
         }
         ${renderScopeAddButton('', 'root', '')}
       </div>
@@ -539,6 +723,9 @@ export function wireBlocklyEditorEvents(
         onMutate?.('duplicate-block', { reselectBlock: copy?.id || blkId });
       } else if (act === 'wrap-if') {
         const w = graph.wrapBlock(scopeNodeId, blkId, 'IF');
+        onMutate?.('wrap-block', { reselectBlock: w.id });
+      } else if (act === 'wrap-pep-if') {
+        const w = graph.wrapBlock(scopeNodeId, blkId, 'PEP_IF');
         onMutate?.('wrap-block', { reselectBlock: w.id });
       } else if (act === 'wrap-while') {
         const w = graph.wrapBlock(scopeNodeId, blkId, 'WHILE');

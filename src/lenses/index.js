@@ -10,47 +10,158 @@ export const BUILTIN_LENSES = {
   'lithos-pep': {
     id: 'lithos-pep',
     name: 'Lithos PEP',
-    tagline: 'Policy Sets → Policy Groups → Blockly Rule Predicates',
+    tagline: 'Policy Sets & Groups → Rule Evaluation Pipeline → Nested Blockly Rule AST',
     accent: '#f59e0b',
     levels: [
       { depth: 0, label: 'Policy Sets & Groups', vplStyle: 'boxes-and-lines' },
       { depth: 1, label: 'Rule Evaluation Pipeline', vplStyle: 'flow-cards' },
-      { depth: 2, label: 'Rule Predicate AST (Blockly)', vplStyle: 'blockly-ast' },
+      { depth: 2, label: 'Rule Predicate & Action AST (Blockly)', vplStyle: 'blockly-ast' },
     ],
     nodeKinds: {
-      policy_set: { label: 'Policy Set', color: '#f59e0b', icon: '◆', canCreate: true },
-      policy_group: { label: 'Policy Group', color: '#38bdf8', icon: '▣', canCreate: true },
-      rule: { label: 'Policy Rule', color: '#a855f7', icon: '⚡', canCreate: true },
-      obligation: { label: 'Obligation', color: '#10b981', icon: '✓', canCreate: true },
-      decision: { label: 'PEP Decision', color: '#ef4444', icon: '⬣', canCreate: false },
+      policy_set: { label: 'Policy Set', color: '#22c55e', icon: '◆', canCreate: true, level: 0 },
+      policy_group: { label: 'Policy Group', color: '#38bdf8', icon: '▣', canCreate: true, level: 0 },
+      rule: { label: 'Policy Rule', color: '#a855f7', icon: '⚡', canCreate: true, level: 1 },
+      obligation: { label: 'Audit / Obligation', color: '#10b981', icon: '✓', canCreate: true, level: 1 },
+      decision: { label: 'PEP Decision', color: '#ef4444', icon: '⬣', canCreate: false, level: 0 },
     },
-    defaultNewNode: (parentId, level) => ({
-      kind: level === 0 ? 'policy_group' : 'rule',
-      title: level === 0 ? 'New Policy Group' : 'New Access Rule',
-      subtitle: level === 0 ? 'deny-overrides' : 'PERMIT on match',
-      status: 'DRAFT',
-      badges: level === 0 ? ['COMBINING: deny-overrides'] : ['EFFECT: PERMIT'],
-      inputs: [{ id: 'in', label: 'trigger', dataType: 'RequestCtx' }],
-      outputs: [{ id: 'out', label: 'decision', dataType: 'Effect' }],
-      props:
-        level === 0
-          ? { combiningAlg: 'deny-overrides', priority: 50, scope: 'dataset/*' }
-          : { effect: 'PERMIT', targetOp: 'READ', audit: true },
-      blocks:
-        level >= 1
-          ? [
-              { id: 'b1', op: 'ALL_OF', color: '#8b5cf6', args: [] },
-              { id: 'b2', op: 'MATCH_ATTR', color: '#0ea5e9', args: ['subject.role', '==', 'researcher'] },
-              { id: 'b3', op: 'RETURN_EFFECT', color: '#10b981', args: ['PERMIT'] },
-            ]
-          : [],
-      parentId,
-      level,
-    }),
+    createNodeForKind: (kind, parentId, level) => {
+      const k = kind || (level === 0 ? 'policy_set' : 'rule');
+      if (k === 'policy_set') {
+        const suffix = Math.floor(Math.random() * 90 + 10);
+        const name = `custom_set_${suffix}`;
+        return {
+          kind: 'policy_set',
+          title: `${name}@2026.1`,
+          subtitle: 'draft · 0 rules · double-click to edit rules',
+          status: 'DRAFT',
+          badges: ['DRAFT', '0 RULES'],
+          inputs: [{ id: 'in', label: 'request', dataType: 'RequestCtx' }],
+          outputs: [{ id: 'out', label: 'bind_group', dataType: 'PolicySet' }],
+          props: {
+            name,
+            version: '2026.1',
+            parent_version: '',
+            author: 'admin',
+            published: false,
+            combiningAlg: 'deny-overrides',
+          },
+          blocks: [],
+          parentId: null,
+          level: 0,
+        };
+      }
+      if (k === 'policy_group') {
+        return {
+          kind: 'policy_group',
+          title: 'custom_group',
+          subtitle: 'PolicyGroup target · wire PolicySets here',
+          status: 'ENCLAVE',
+          badges: ['GROUP', 'TARGET'],
+          inputs: [{ id: 'in', label: 'policy_sets', dataType: 'PolicySet' }],
+          outputs: [{ id: 'out', label: 'decision', dataType: 'Effect' }],
+          props: {
+            groupName: 'custom_group',
+            subscribed: false,
+            combiningAlg: 'deny-overrides',
+            priority: 50,
+            scope: 'zone/*',
+          },
+          blocks: [],
+          parentId: null,
+          level: 0,
+        };
+      }
+      if (k === 'obligation') {
+        const rid = `audit-rule-${Math.floor(Math.random() * 900 + 100)}`;
+        return {
+          kind: 'obligation',
+          title: rid,
+          subtitle: 'Open · Finally · P900 · msi_emit_audit',
+          status: 'ACTIVE',
+          badges: ['Open', 'Finally', 'P900'],
+          inputs: [{ id: 'in', label: 'prev', dataType: 'RequestCtx' }],
+          outputs: [{ id: 'out', label: 'next', dataType: 'Effect' }],
+          props: {
+            ruleId: rid,
+            op: 'Open',
+            phase: 'Finally',
+            priority: 900,
+            effect: 'AUDIT_ONLY',
+          },
+          blocks: [
+            {
+              id: `blk_${Date.now().toString(36)}_msi`,
+              op: 'CALL_MSI',
+              color: '#f59e0b',
+              fields: { msi: 'msi_emit_audit', args: 'NORMAL, policy_event' },
+              args: ['msi_emit_audit', 'NORMAL, policy_event'],
+              slots: null,
+            },
+          ],
+          parentId,
+          level: 1,
+        };
+      }
+      const rid = `custom-rule-${Math.floor(Math.random() * 900 + 100)}`;
+      return {
+        kind: 'rule',
+        title: rid,
+        subtitle: 'Open · Pre · P100 · double-click for Blockly AST',
+        status: 'DRAFT',
+        badges: ['Open', 'Pre', 'P100'],
+        inputs: [{ id: 'in', label: 'ctx', dataType: 'RequestCtx' }],
+        outputs: [{ id: 'out', label: 'verdict', dataType: 'Effect' }],
+        props: {
+          ruleId: rid,
+          op: 'Open',
+          phase: 'Pre',
+          priority: 100,
+          effect: 'PERMIT',
+        },
+        blocks: [
+          {
+            id: `blk_${Date.now().toString(36)}_when`,
+            op: 'WHEN',
+            color: '#8b5cf6',
+            fields: { label: 'guard' },
+            args: ['guard'],
+            slots: {
+              body: [
+                {
+                  id: `blk_${Date.now().toString(36)}_cmp`,
+                  op: 'COMPARE',
+                  color: '#0ea5e9',
+                  fields: { field: 'req.bool', key: 'transport_tls', op: 'eq', value: 'true' },
+                  args: ['req.bool(transport_tls)', 'eq', 'true'],
+                  slots: null,
+                },
+              ],
+            },
+          },
+          {
+            id: `blk_${Date.now().toString(36)}_allow`,
+            op: 'ALLOW',
+            color: '#10b981',
+            fields: {},
+            args: ['ALLOW'],
+            slots: null,
+          },
+        ],
+        parentId,
+        level: 1,
+      };
+    },
+    defaultNewNode: (parentId, level) =>
+      BUILTIN_LENSES['lithos-pep'].createNodeForKind(
+        level === 0 ? 'policy_set' : 'rule',
+        parentId,
+        level
+      ),
     inspectorFields: [
       { key: 'combiningAlg', label: 'Combining Algorithm', type: 'select', options: ['deny-overrides', 'permit-overrides', 'first-applicable'] },
       { key: 'effect', label: 'Rule Effect', type: 'select', options: ['PERMIT', 'DENY', 'AUDIT_ONLY'] },
-      { key: 'targetOp', label: 'Target Operation', type: 'text' },
+      { key: 'op', label: 'PEP Operation', type: 'select', options: ['Open', 'Close', 'Commit', 'Federate', 'Reconcile', 'Delete'] },
+      { key: 'phase', label: 'PEP Phase', type: 'select', options: ['Pre', 'Post', 'Except', 'Finally'] },
       { key: 'priority', label: 'Priority', type: 'number' },
       { key: 'scope', label: 'Resource Scope', type: 'text' },
     ],

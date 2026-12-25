@@ -14,6 +14,33 @@
  */
 
 const TELOS_EFFECTS = ['read_mem', 'write_mem', 'alloc', 'io', 'thread', 'ffi'];
+const LITHOS_OPS = ['Open', 'Close', 'Commit', 'Federate', 'Reconcile', 'Delete'];
+const LITHOS_PHASES = ['Pre', 'Post', 'Except', 'Finally'];
+const LITHOS_CONTEXT_FIELDS = [
+  'principal.uid',
+  'principal.role',
+  'principal.avu',
+  'vault.avu',
+  'branch.avu',
+  'inode.avu',
+  'req.str',
+  'req.i64',
+  'req.bool',
+];
+const LITHOS_CMP_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'prefix', 'in'];
+const LITHOS_DEFAULT_MSIS = [
+  'msi_emit_audit',
+  'msi_set_worm_min',
+  'msi_soft_delete_trash',
+  'msi_replicate',
+  'msi_tier_to_vault',
+  'msi_require_vault_attr',
+  'msi_check_quota',
+  'msi_rate_limit',
+  'set_transform_compress',
+  'set_transform_ec',
+  'set_transform_encrypt',
+];
 
 function esc(s) {
   return String(s ?? '')
@@ -50,6 +77,33 @@ export function renderInspectorHtml({
     const edge = graph.edges.get(selectedEdgeId);
     const src = graph.getNode(edge.source);
     const dst = graph.getNode(edge.target);
+    const isLithosBinding =
+      lens?.id === 'lithos-pep' &&
+      src?.kind === 'policy_set' &&
+      dst?.kind === 'policy_group';
+    if (isLithosBinding) {
+      const mode = edge.kind === 'shadow' || String(edge.label).toUpperCase() === 'SHADOW' ? 'shadow' : 'enforcing';
+      return `
+        <div class="insp-section">
+          <div class="insp-badge-row">
+            <span class="insp-pill" style="--pill-c:${mode === 'shadow' ? '#f59e0b' : '#22c55e'}">POLICY BINDING</span>
+            <span class="insp-id">${esc(mode.toUpperCase())}</span>
+          </div>
+          <div class="insp-route">${esc(src?.title || edge.source)} → ${esc(dst?.title || edge.target)}</div>
+          <label class="insp-field">
+            <span>Enforcement Mode</span>
+            <select data-lithos-edge-mode="1">
+              <option value="enforcing" ${mode === 'enforcing' ? 'selected' : ''}>enforcing (fail-closed active)</option>
+              <option value="shadow" ${mode === 'shadow' ? 'selected' : ''}>shadow (audit-only dry-run)</option>
+            </select>
+          </label>
+          <p class="insp-hint">Enforcing wires actively gate requests via LithOS PEP; shadow wires log telemetry without denying traffic.</p>
+          <div class="insp-btn-row">
+            <button type="button" class="insp-btn danger" data-insp-act="delete-edge">Disconnect Binding</button>
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="insp-section">
         <div class="insp-badge-row">
@@ -64,7 +118,7 @@ export function renderInspectorHtml({
         <label class="insp-field">
           <span>Kind</span>
           <select data-edge-field="kind">
-            ${['flow', 'import', 'call', 'data'].map((k) => `<option value="${k}" ${edge.kind === k ? 'selected' : ''}>${k}</option>`).join('')}
+            ${['flow', 'import', 'call', 'data', 'enforcing', 'shadow'].map((k) => `<option value="${k}" ${edge.kind === k ? 'selected' : ''}>${k}</option>`).join('')}
           </select>
         </label>
         <div class="insp-btn-row">
@@ -109,6 +163,12 @@ export function renderInspectorHtml({
     if (node.kind === 'struct') return renderTelosStructInspector(node);
     if (node.kind === 'enum') return renderTelosEnumInspector(node);
     if (node.kind === 'extern') return renderTelosExternInspector(node);
+  }
+
+  if (lens?.id === 'lithos-pep') {
+    if (node.kind === 'policy_set') return renderLithosPolicySetInspector(graph, node, scopeId, diagnostics);
+    if (node.kind === 'policy_group') return renderLithosPolicyGroupInspector(graph, node);
+    if (node.kind === 'rule' || node.kind === 'obligation') return renderLithosRuleInspector(node, scopeId, diagnostics);
   }
 
   return renderGenericNodeInspector(graph, node, lens, scopeId);
@@ -401,6 +461,152 @@ function renderTelosExternInspector(node) {
   `;
 }
 
+function renderLithosPolicySetInspector(graph, node, scopeId, diagnostics) {
+  const p = node.props || {};
+  const rules = graph.getChildren(node.id).filter((c) => c.kind === 'rule' || c.kind === 'obligation');
+  const bindings = [];
+  for (const e of graph.edges.values()) {
+    if (e.source === node.id) {
+      const grp = graph.getNode(e.target);
+      if (grp && grp.kind === 'policy_group') {
+        const mode = e.kind === 'shadow' ? 'shadow' : 'enforcing';
+        bindings.push({ edgeId: e.id, groupName: grp.props?.groupName || grp.title, mode });
+      }
+    }
+  }
+  const diags = (diagnostics || []).filter((d) => d.nodeId === node.id || d.module === node.title);
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:#22c55e">POLICY SET</span>
+        <span class="insp-id">${esc(node.status || 'DRAFT')}</span>
+      </div>
+      <label class="insp-field">
+        <span>PolicySet Name</span>
+        <input type="text" data-lithos-ps-field="name" value="${esc(p.name || node.title.split('@')[0])}" />
+      </label>
+      <label class="insp-field">
+        <span>Version</span>
+        <div class="insp-list-row">
+          <input type="text" data-lithos-ps-field="version" value="${esc(p.version || '2026.1')}" />
+          <button type="button" class="insp-mini-btn" data-insp-act="lithos-bump-version" title="Fork published snapshot as a new draft version">v+</button>
+        </div>
+      </label>
+      <label class="insp-field">
+        <span>Author</span>
+        <input type="text" data-prop-field="author" value="${esc(p.author || 'admin')}" />
+      </label>
+      ${p.parent_version ? `<div class="insp-muted">Parent version: <span class="insp-mono">${esc(p.parent_version)}</span></div>` : ''}
+      <div class="insp-subhead">Rules (${rules.length})</div>
+      <div class="insp-muted">${rules.length === 0 ? 'No rules yet. Drill in to add PEP rules.' : rules.map((r) => `${esc(r.props?.ruleId || r.title)} (${esc(r.props?.op || 'Open')}·${esc(r.props?.phase || 'Pre')})`).join(', ')}</div>
+      <div class="insp-subhead">Wired PolicyGroups (${bindings.length})</div>
+      <div class="insp-list">
+        ${
+          bindings.length === 0
+            ? `<div class="insp-muted">Drag the right port to a PolicyGroup to bind this PolicySet.</div>`
+            : bindings
+                .map(
+                  (b) => `
+              <div class="insp-list-row">
+                <span class="insp-mono">${esc(b.groupName)} (${esc(b.mode)})</span>
+                <button type="button" class="insp-mini-btn danger" data-remove-edge="${esc(b.edgeId)}" title="Remove binding">×</button>
+              </div>`
+                )
+                .join('')
+        }
+      </div>
+      ${diags.map((d) => `<div class="insp-diag-box"><strong>${esc(d.code || 'Z3')}</strong>: ${esc(d.message)}</div>`).join('')}
+      <div class="insp-btn-row">
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Open Rules →</button>` : ''}
+        <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLithosPolicyGroupInspector(graph, node) {
+  const p = node.props || {};
+  const gname = p.groupName || node.title;
+  const boundSets = [];
+  for (const e of graph.edges.values()) {
+    if (e.target === node.id) {
+      const src = graph.getNode(e.source);
+      if (src && src.kind === 'policy_set') {
+        boundSets.push({ edgeId: e.id, title: src.title, mode: e.kind === 'shadow' ? 'shadow' : 'enforcing' });
+      }
+    }
+  }
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:#38bdf8">POLICY GROUP</span>
+        <span class="insp-id">${p.subscribed ? 'SUBSCRIBED' : 'ENCLAVE'}</span>
+      </div>
+      <label class="insp-field">
+        <span>Group Name</span>
+        <input type="text" data-lithos-grp-name="1" value="${esc(gname)}" placeholder="default, hipaa_phi, regulated..." />
+      </label>
+      <div class="insp-subhead">Bound PolicySets (${boundSets.length})</div>
+      <div class="insp-list">
+        ${
+          boundSets.length === 0
+            ? `<div class="insp-muted">Wire any PolicySet output port here to activate it on this group.</div>`
+            : boundSets
+                .map(
+                  (b) => `
+              <div class="insp-list-row">
+                <span class="insp-mono">${esc(b.title)} · ${esc(b.mode)}</span>
+                <button type="button" class="insp-mini-btn danger" data-remove-edge="${esc(b.edgeId)}" title="Disconnect">×</button>
+              </div>`
+                )
+                .join('')
+        }
+      </div>
+      <div class="insp-btn-row">
+        <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLithosRuleInspector(node, scopeId, diagnostics) {
+  const p = node.props || {};
+  const diags = (diagnostics || []).filter((d) => d.nodeId === node.id || d.module === node.title);
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:${node.kind === 'obligation' ? '#10b981' : '#a855f7'}">${node.kind === 'obligation' ? 'OBLIGATION' : 'PEP RULE'}</span>
+        <span class="insp-id">${esc(p.op || 'Open')}·${esc(p.phase || 'Pre')}·P${esc(p.priority ?? 100)}</span>
+      </div>
+      <label class="insp-field">
+        <span>Rule ID</span>
+        <input type="text" data-lithos-rule-field="ruleId" value="${esc(p.ruleId || node.title)}" />
+      </label>
+      <label class="insp-field">
+        <span>Operation (Hook)</span>
+        <select data-lithos-rule-field="op">
+          ${LITHOS_OPS.map((o) => `<option value="${o}" ${(p.op || 'Open') === o ? 'selected' : ''}>${o}</option>`).join('')}
+        </select>
+      </label>
+      <label class="insp-field">
+        <span>Execution Phase</span>
+        <select data-lithos-rule-field="phase">
+          ${LITHOS_PHASES.map((ph) => `<option value="${ph}" ${(p.phase || 'Pre') === ph ? 'selected' : ''}>${ph}</option>`).join('')}
+        </select>
+      </label>
+      <label class="insp-field">
+        <span>Priority (lower runs earlier, or higher precedence per phase)</span>
+        <input type="number" data-lithos-rule-field="priority" value="${esc(p.priority ?? 100)}" />
+      </label>
+      ${diags.map((d) => `<div class="insp-diag-box"><strong>${esc(d.code || 'Z3')}</strong>: ${esc(d.message)}</div>`).join('')}
+      <div class="insp-btn-row">
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Rule Blocks →</button>` : ''}
+        <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderBlockInspector(scopeNode, blk, diagnostics) {
   const op = String(blk.op || 'RAW').toUpperCase();
   const f = blk.fields || {};
@@ -412,7 +618,70 @@ function renderBlockInspector(scopeNode, blk, diagnostics) {
   `;
 
   let bodyFields = '';
-  if (op === 'LET') {
+  if (op === 'WHEN') {
+    bodyFields = `<p class="insp-hint">All nested predicates inside this <strong>WHEN</strong> block determine whether this rule triggers.</p>`;
+  } else if (op === 'ALL_OF' || op === 'ANY_OF' || op === 'NOT') {
+    bodyFields = `<p class="insp-hint">Boolean combinator (${op === 'ALL_OF' ? 'AND' : op === 'ANY_OF' ? 'OR' : 'NOT'}). Drag predicate blocks inside its scope rail.</p>`;
+  } else if (op === 'COMPARE') {
+    bodyFields = `
+      <label class="insp-field">
+        <span>Context Field</span>
+        <select data-blk-field="field">
+          ${LITHOS_CONTEXT_FIELDS.map((cf) => `<option value="${cf}" ${(f.field || 'req.str') === cf ? 'selected' : ''}>${cf}</option>`).join('')}
+        </select>
+      </label>
+      ${fieldInput('key', 'Attribute Key', 'phi, transport_tls, purpose_of_use')}
+      <label class="insp-field">
+        <span>Operator</span>
+        <select data-blk-field="op">
+          ${LITHOS_CMP_OPS.map((co) => `<option value="${co}" ${(f.op || 'eq') === co ? 'selected' : ''}>${co}</option>`).join('')}
+        </select>
+      </label>
+      ${fieldInput('value', 'Value (or field:key, CSV for "in")', 'true')}
+    `;
+  } else if (op === 'EXISTS') {
+    bodyFields = `
+      <label class="insp-field">
+        <span>Context Field</span>
+        <select data-blk-field="field">
+          ${LITHOS_CONTEXT_FIELDS.map((cf) => `<option value="${cf}" ${(f.field || 'branch.avu') === cf ? 'selected' : ''}>${cf}</option>`).join('')}
+        </select>
+      </label>
+      ${fieldInput('key', 'Attribute Key', 'jurisdiction')}
+    `;
+  } else if (op === 'EXPR_CALL') {
+    bodyFields = `
+      ${fieldInput('fn', 'Expression Function', 'csv_contains')}
+      <label class="insp-field">
+        <span>First Arg Context Field</span>
+        <select data-blk-field="field">
+          ${LITHOS_CONTEXT_FIELDS.map((cf) => `<option value="${cf}" ${(f.field || 'principal.avu') === cf ? 'selected' : ''}>${cf}</option>`).join('')}
+        </select>
+      </label>
+      ${fieldInput('key', 'First Arg Key', 'groups')}
+      ${fieldInput('rest', 'Additional Args (CSV)', 'hipaa_clinicians')}
+    `;
+  } else if (op === 'PEP_IF') {
+    bodyFields = fieldInput('cond', 'Condition Expression (or JSON expr)', 'req.bool:transport_tls eq true');
+  } else if (op === 'CALL_MSI') {
+    const curMsi = f.msi || 'msi_emit_audit';
+    const msiList = LITHOS_DEFAULT_MSIS.includes(curMsi) ? LITHOS_DEFAULT_MSIS : [curMsi, ...LITHOS_DEFAULT_MSIS];
+    bodyFields = `
+      <label class="insp-field">
+        <span>Microservice (MSI)</span>
+        <select data-blk-field="msi">
+          ${msiList.map((m) => `<option value="${esc(m)}" ${curMsi === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+        </select>
+      </label>
+      ${fieldInput('args', 'Arguments (comma-separated)', 'NORMAL, hipaa_access')}
+    `;
+  } else if (op === 'ALLOW') {
+    bodyFields = `<p class="insp-hint">Explicitly permits the request when reached.</p>`;
+  } else if (op === 'DENY') {
+    bodyFields = fieldInput('reason', 'Deny Reason Message', 'Access denied by policy');
+  } else if (op === 'BREAK_GLASS') {
+    bodyFields = fieldInput('reason', 'Break-Glass Audit Reason', 'Emergency clinical access');
+  } else if (op === 'LET') {
     bodyFields = fieldInput('name', 'Variable Name', 'x') + fieldInput('type', 'Type', 'i64') + fieldInput('init', 'Initializer Expr', '(i64 0)');
   } else if (op === 'SET') {
     bodyFields = fieldInput('name', 'Variable Name', 'x') + fieldInput('value', 'Value Expr', '(add (var x) (i64 1))');
@@ -556,6 +825,76 @@ export function wireInspectorEvents(
       if (!selectedEdgeId) return;
       graph.updateEdge(selectedEdgeId, { [el.dataset.edgeField]: el.value });
       onMutate?.('edit-edge');
+    });
+  });
+
+  // LithOS PEP PolicySet -> PolicyGroup binding enforcement mode
+  container.querySelectorAll('[data-lithos-edge-mode]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (!selectedEdgeId) return;
+      const mode = el.value === 'shadow' ? 'shadow' : 'enforcing';
+      graph.updateEdge(selectedEdgeId, {
+        kind: mode,
+        label: mode === 'shadow' ? 'SHADOW' : 'ENFORCING',
+      });
+      onMutate?.('edit-edge');
+    });
+  });
+
+  // LithOS PolicySet fields (mark draft on edit)
+  container.querySelectorAll('[data-lithos-ps-field]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (!nodeId) return;
+      const cur = graph.getNode(nodeId);
+      if (!cur) return;
+      const key = el.dataset.lithosPsField;
+      const nextVal = el.value.trim();
+      const nextProps = { ...(cur.props || {}), [key]: nextVal, published: false };
+      const title = `${nextProps.name || 'policy_set'}@${nextProps.version || '2026.1'}`;
+      const rulesCount = graph.getChildren(nodeId).length;
+      graph.updateNode(nodeId, {
+        title,
+        status: 'DRAFT',
+        subtitle: `draft · ${rulesCount} rule${rulesCount === 1 ? '' : 's'}`,
+        badges: ['DRAFT', `${rulesCount} RULES`],
+        props: nextProps,
+      });
+      onMutate?.('edit-lithos-policyset');
+    });
+  });
+
+  // LithOS PolicyGroup name
+  container.querySelectorAll('[data-lithos-grp-name]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (!nodeId) return;
+      const gname = el.value.trim() || 'default';
+      graph.updateNode(nodeId, {
+        title: gname,
+        props: { groupName: gname },
+      });
+      onMutate?.('edit-lithos-group');
+    });
+  });
+
+  // LithOS Rule metadata (ruleId, op, phase, priority)
+  container.querySelectorAll('[data-lithos-rule-field]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (!nodeId) return;
+      const cur = graph.getNode(nodeId);
+      if (!cur) return;
+      const key = el.dataset.lithosRuleField;
+      const val = key === 'priority' ? Number(el.value || 100) : el.value.trim();
+      const nextProps = { ...(cur.props || {}), [key]: val };
+      const title = nextProps.ruleId || cur.title;
+      const op = nextProps.op || 'Open';
+      const phase = nextProps.phase || 'Pre';
+      const prio = nextProps.priority ?? 100;
+      graph.updateNode(nodeId, {
+        title,
+        badges: [op, phase, `P${prio}`],
+        props: nextProps,
+      });
+      onMutate?.('edit-lithos-rule');
     });
   });
 
@@ -850,6 +1189,27 @@ export function wireInspectorEvents(
         const invs = [...(blk?.fields?.invariants || []), '(gte (var i) (i64 0))'];
         graph.updateBlock(blkScopeId, blkId, { fields: { invariants: invs } });
         onMutate?.('edit-block');
+      } else if (act === 'lithos-bump-version' && nodeId) {
+        const cur = graph.getNode(nodeId);
+        if (cur) {
+          const oldVer = String(cur.props?.version || '2026.1');
+          const m = oldVer.match(/^(.*?)(\d+)$/);
+          const nextVer = m ? `${m[1]}${Number(m[2]) + 1}` : `${oldVer}.1`;
+          const name = cur.props?.name || cur.title.split('@')[0];
+          const rulesCount = graph.getChildren(nodeId).length;
+          graph.updateNode(nodeId, {
+            title: `${name}@${nextVer}`,
+            status: 'DRAFT',
+            subtitle: `draft · ${rulesCount} rule${rulesCount === 1 ? '' : 's'} · parent ${oldVer}`,
+            badges: ['DRAFT', `${rulesCount} RULES`],
+            props: {
+              version: nextVer,
+              parent_version: oldVer,
+              published: false,
+            },
+          });
+          onMutate?.('lithos-bump-version');
+        }
       } else if (act === 'dup-block' && blkScopeId && blkId) {
         graph.duplicateBlock(blkScopeId, blkId);
         onMutate?.('duplicate-block');
