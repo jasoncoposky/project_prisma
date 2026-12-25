@@ -16,13 +16,26 @@ const CMP_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'prefix', 'in'];
 const CONTEXT_FIELDS = [
   'principal.uid',
   'principal.role',
+  'principal.groups',
   'principal.avu',
+  'vault.id',
+  'vault.uri',
+  'vault.health',
   'vault.avu',
+  'branch.name',
+  'branch.worm_years',
   'branch.avu',
+  'inode.path',
+  'inode.size',
   'inode.avu',
+  'target_zone.avu',
+  'session.assurance',
+  'auth.method',
   'req.str',
   'req.i64',
   'req.bool',
+  'req.list',
+  'error_reason',
 ];
 
 export function bumpPolicyVersion(ver) {
