@@ -299,20 +299,75 @@ function renderPalette() {
   paletteContainer.appendChild(grid);
 }
 
+const ACTIVE_DEV_RECENT_MS = 10 * 60 * 1000;
+const ACTIVE_DEV_LIVE_TTL_MS = 3 * 60 * 1000;
+
+function formatRelativeAge(mtimeMs) {
+  const sec = Math.max(0, Math.round((Date.now() - mtimeMs) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.round(sec / 60);
+  return `${min}m ago`;
+}
+
+function syncActiveDevFromGraph(graph, { changedModules = [], addedNodeIds = [] } = {}) {
+  const now = Date.now();
+  const changedSet = new Set(changedModules.map((m) => `mod:${m}`));
+  const addedSet = new Set(addedNodeIds);
+  const existing = canvas.activeDevNodes;
+  const next = new Map();
+
+  for (const node of graph.getChildren(null)) {
+    const prev = existing.get(node.id);
+    if (changedSet.has(node.id) || addedSet.has(node.id)) {
+      next.set(node.id, {
+        reason: 'editing',
+        label: 'EDITING',
+        detail: addedSet.has(node.id) ? 'New module detected on disk' : 'Modified live on disk',
+        updatedAt: now,
+        ttlMs: ACTIVE_DEV_LIVE_TTL_MS,
+      });
+    } else if (node.props?.gitDirty) {
+      next.set(node.id, {
+        reason: 'uncommitted',
+        label: 'IN DEV',
+        detail: `Uncommitted git changes (${node.props.gitStatus || 'M'})`,
+        updatedAt: node.props.mtimeMs || now,
+      });
+    } else if (typeof node.props?.mtimeMs === 'number' && now - node.props.mtimeMs <= ACTIVE_DEV_RECENT_MS) {
+      next.set(node.id, {
+        reason: 'recent',
+        label: 'IN DEV',
+        detail: `Modified ${formatRelativeAge(node.props.mtimeMs)}`,
+        updatedAt: node.props.mtimeMs,
+        ttlMs: Math.max(15_000, ACTIVE_DEV_RECENT_MS - (now - node.props.mtimeMs)),
+      });
+    } else if (prev && (prev.pinned || (prev.reason === 'editing' && now - prev.updatedAt < ACTIVE_DEV_LIVE_TTL_MS))) {
+      next.set(node.id, prev);
+    }
+  }
+  canvas.setActiveDevNodes(next);
+}
+
 // ---- Left Rail: Hierarchical Workspace Outline ----
 function renderModuleTree() {
   const g = canvas.graph;
   const lens = getLens(g.lens);
   const rootNodes = g.getChildren(null);
+  const activeDev = canvas.activeDevNodes;
   moduleListEl.innerHTML = '';
 
   for (const node of rootNodes) {
     const li = document.createElement('li');
     li.className = 'outline-group';
+    const devInfo = activeDev.get(node.id) || null;
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'module-btn';
+    btn.className = `module-btn${devInfo ? ' active-dev' : ''}`;
+    if (devInfo) {
+      btn.dataset.devReason = devInfo.reason || 'editing';
+      btn.title = devInfo.detail || 'Under active development';
+    }
     btn.setAttribute('aria-current', canvas.scopeId === node.id ? 'true' : 'false');
 
     const title = document.createElement('span');
@@ -320,11 +375,19 @@ function renderModuleTree() {
     title.textContent = node.title;
 
     const stLow = String(node.status || '').toLowerCase();
-    const tone = stLow === 'verified' || stLow === 'proven' ? 'verified' : stLow === 'proving' ? 'proving' : stLow === 'error' ? 'error' : 'idle';
+    const tone = devInfo
+      ? (devInfo.reason === 'proving' ? 'proving' : 'dev')
+      : stLow === 'verified' || stLow === 'proven'
+        ? 'verified'
+        : stLow === 'proving'
+          ? 'proving'
+          : stLow === 'error'
+            ? 'error'
+            : 'idle';
     const badge = document.createElement('span');
-    badge.className = 'status-tag';
+    badge.className = `status-tag${devInfo ? ' dev-tag' : ''}`;
     badge.dataset.tone = tone;
-    badge.textContent = node.status || node.kind;
+    badge.textContent = devInfo ? (devInfo.label || 'IN DEV') : (node.status || node.kind);
 
     btn.append(title, badge);
     btn.addEventListener('click', () => {
@@ -578,6 +641,7 @@ function applyLoadedGraph(graph) {
   state.diagnostics = [];
   canvas.setDiagnostics([]);
   canvas.setGraph(graph);
+  syncActiveDevFromGraph(canvas.graph);
   lensSelect.value = canvas.lens;
   renderPalette();
   renderModuleTree();
@@ -643,6 +707,8 @@ function startWorkspaceWatch(dir) {
     session.name = nextGraph.title;
     canvas.setGraph(nextGraph);
     session.markSaved(canvas.graph);
+    const changedMods = Array.isArray(data.changedModules) ? data.changedModules : [];
+    syncActiveDevFromGraph(canvas.graph, { changedModules: changedMods, addedNodeIds: addedRootIds });
 
     if (prevScope && canvas.graph.canDrillInto(prevScope)) {
       state.restoringHistory = true;
@@ -655,9 +721,12 @@ function startWorkspaceWatch(dir) {
     for (const id of addedRootIds) {
       canvas.highlightNode(id, 2600);
     }
+    for (const modName of changedMods) {
+      canvas.highlightNode(`mod:${modName}`, 2600);
+    }
 
     const rootCount = canvas.graph.getChildren(null).length;
-    const summary = `Synced ${nextGraph.title} from disk (${rootCount} module${rootCount === 1 ? '' : 's'}${addedRootIds.length ? `, +${addedRootIds.length} new` : ''})`;
+    const summary = `Synced ${nextGraph.title} from disk (${rootCount} module${rootCount === 1 ? '' : 's'}${changedMods.length ? `, updated ${changedMods.join(', ')}` : addedRootIds.length ? `, +${addedRootIds.length} new` : ''})`;
     state.events.push({
       seq: (state.lastSeq ?? 0) + 1,
       op: 'ws_sync',
@@ -955,9 +1024,42 @@ function handleIncomingCdc(ev) {
   if (res.changed) {
     state.dirtyTree = true;
     state.lastAnnounce = `Applied ${ev.op} (${res.action}) on ${res.touchedNodeId ?? res.touchedEdgeId ?? 'graph'}`;
+    if (res.touchedNodeId) {
+      let rootMod = canvas.graph.getNode(res.touchedNodeId);
+      while (rootMod && rootMod.parentId) {
+        rootMod = canvas.graph.getNode(rootMod.parentId);
+      }
+      if (rootMod) {
+        const st = String(p.status || rootMod.status || '').toLowerCase();
+        if (st === 'proving') {
+          canvas.markNodeActiveDev(rootMod.id, {
+            reason: 'proving',
+            label: 'PROVING',
+            detail: p.summary || 'Live Z3 verification in progress',
+            ttlMs: 45_000,
+          });
+        } else if (st === 'verified' || st === 'proven') {
+          const curDev = canvas.activeDevNodes.get(rootMod.id);
+          if (curDev && curDev.reason === 'proving') {
+            canvas.clearNodeActiveDev(rootMod.id);
+          }
+        } else if (ev.op === 'node_put' || ev.op === 'edge_put') {
+          canvas.markNodeActiveDev(rootMod.id, {
+            reason: 'editing',
+            label: 'LIVE DEV',
+            detail: p.summary || `Updated via CDC (${ev.op})`,
+            ttlMs: 60_000,
+          });
+        }
+      }
+    }
   }
   scheduleStudioRender();
 }
+
+canvas.addEventListener('prisma-active-dev-change', () => {
+  renderModuleTree();
+});
 
 const cdcClient = new PrismaCdcClient({
   url: sseUrlInput.value,

@@ -173,9 +173,83 @@ const STYLES = `
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
+.node-card.active-dev {
+  --dev-accent: #f59e0b;
+  border-color: color-mix(in srgb, var(--dev-accent) 85%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dev-accent) 45%, transparent), 0 10px 26px color-mix(in srgb, var(--dev-accent) 18%, rgba(0, 0, 0, 0.48));
+}
+.node-card.active-dev[data-dev-reason="proving"] {
+  --dev-accent: #38bdf8;
+}
+.node-card.active-dev[data-dev-reason="editing"] {
+  --dev-accent: #f59e0b;
+}
+.active-dev-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--prisma-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dev-accent, #f59e0b) 20%, rgba(15, 23, 42, 0.92));
+  border: 1px solid color-mix(in srgb, var(--dev-accent, #f59e0b) 65%, transparent);
+  color: color-mix(in srgb, var(--dev-accent, #f59e0b) 75%, #ffffff);
+  white-space: nowrap;
+}
+.active-dev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dev-accent, #f59e0b);
+  flex-shrink: 0;
+}
+
+@keyframes prisma-dev-halo {
+  0% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  70% {
+    transform: scale(1.038, 1.08);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.038, 1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes prisma-dev-dot-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.55;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .node-card.cdc-live {
     transition: border-color 180ms ease-out, box-shadow 260ms ease-out;
+  }
+  .node-card.active-dev::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 15px;
+    border: 2px solid color-mix(in srgb, var(--dev-accent, #f59e0b) 78%, transparent);
+    pointer-events: none;
+    will-change: transform, opacity;
+    animation: prisma-dev-halo 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+  .node-card.active-dev .active-dev-dot {
+    will-change: transform, opacity;
+    animation: prisma-dev-dot-pulse 1.5s ease-in-out infinite;
   }
 }
 
@@ -888,6 +962,27 @@ svg.edges-layer {
   cursor: pointer;
 }
 .ribbon-btn:hover { border-color: rgba(148, 163, 184, 0.55); }
+.expr-mode-seg {
+  display: inline-flex;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 7px;
+  overflow: hidden;
+  background: #0b0f19;
+}
+.expr-mode-btn {
+  background: transparent;
+  border: none;
+  color: var(--prisma-muted);
+  font-family: var(--prisma-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.expr-mode-btn.active {
+  background: rgba(99, 102, 241, 0.35);
+  color: #f8fafc;
+}
 .contract-chips {
   display: flex;
   flex-wrap: wrap;
@@ -924,12 +1019,25 @@ svg.edges-layer {
   text-align: center;
 }
 .cblock {
+  position: relative;
   border-radius: 9px;
   background: var(--prisma-surface);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-left: 4px solid var(--cblock-accent, #38bdf8);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-left: 5px solid var(--cblock-accent, #38bdf8);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
   transition: border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+.cblock::before {
+  content: "";
+  position: absolute;
+  left: 22px;
+  top: -1px;
+  width: 24px;
+  height: 4px;
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px;
+  background: color-mix(in srgb, var(--cblock-accent, #38bdf8) 55%, #0b0f19);
+  pointer-events: none;
 }
 .cblock.selected {
   border-color: #38bdf8;
@@ -1010,6 +1118,129 @@ svg.edges-layer {
 .blk-pill.pill-ident { color: #93c5fd; }
 .blk-pill.pill-type { color: #67e8f9; }
 .blk-pill.pill-cond { color: #c4b5fd; }
+
+/* Nested Blockly Visual Expression Reporter Blocks */
+.blk-expr-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  cursor: pointer;
+  max-width: 100%;
+  outline: none;
+}
+.blk-expr-slot:hover > .bx-block,
+.blk-expr-slot:focus-visible > .bx-block {
+  box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.72), 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+.bx-block {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: var(--prisma-mono);
+  font-size: 11.5px;
+  line-height: 1.25;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f1f5f9;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.bx-logic {
+  border-radius: 7px;
+  padding: 4px 8px;
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.3), rgba(79, 70, 229, 0.2));
+  border-color: rgba(129, 140, 248, 0.65);
+}
+.bx-cmp {
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.3), rgba(109, 40, 217, 0.2));
+  border-color: rgba(167, 139, 250, 0.65);
+}
+.bx-math {
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: linear-gradient(180deg, rgba(6, 182, 212, 0.26), rgba(8, 145, 178, 0.18));
+  border-color: rgba(34, 211, 238, 0.58);
+}
+.bx-call {
+  border-radius: 9px;
+  padding: 3px 8px;
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.18));
+  border-color: rgba(251, 191, 36, 0.62);
+}
+.bx-cast {
+  border-radius: 8px;
+  padding: 3px 8px;
+  background: rgba(148, 163, 184, 0.18);
+  border-color: rgba(148, 163, 184, 0.5);
+}
+.bx-mem {
+  border-radius: 8px;
+  padding: 3px 8px;
+  background: linear-gradient(180deg, rgba(236, 72, 153, 0.26), rgba(190, 24, 93, 0.16));
+  border-color: rgba(244, 114, 182, 0.6);
+}
+.bx-struct {
+  border-radius: 8px;
+  padding: 3px 8px;
+  background: linear-gradient(180deg, rgba(20, 184, 166, 0.26), rgba(13, 148, 136, 0.16));
+  border-color: rgba(45, 212, 191, 0.58);
+}
+.bx-var {
+  background: rgba(14, 165, 233, 0.26);
+  border-color: rgba(56, 189, 248, 0.68);
+  color: #e0f2fe;
+  font-weight: 600;
+  padding: 2px 8px;
+}
+.bx-var-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #38bdf8;
+  flex-shrink: 0;
+}
+.bx-lit {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.58);
+  color: #d1fae5;
+  font-weight: 600;
+  padding: 2px 7px;
+}
+.bx-lit-str {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+}
+.bx-type-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+  background: rgba(6, 78, 59, 0.65);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.bx-op {
+  font-weight: 800;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: #ffffff;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.45);
+}
+.bx-args {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 .blk-inline-input {
   background: #020617;
   color: #f8fafc;
@@ -1272,7 +1503,9 @@ export class PrismaCanvas extends HTMLElement {
     this._dragState = null;
     this._panState = null;
     this._readonly = false;
+    this._blocklyExprMode = 'visual';
     this._highlightedNodes = new Map();
+    this._activeDevNodes = new Map();
     this._cdcRaf = null;
     this._cdcDirtyScopes = new Set();
     this._cdcNeedFit = false;
@@ -1300,6 +1533,10 @@ export class PrismaCanvas extends HTMLElement {
       clearTimeout(this._cdcRaf);
       this._cdcRaf = null;
     }
+    for (const entry of this._activeDevNodes.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    this._activeDevNodes.clear();
     this._unbindGlobalListeners();
   }
 
@@ -1353,6 +1590,92 @@ export class PrismaCanvas extends HTMLElement {
 
   get diagnostics() {
     return this._diagnostics;
+  }
+
+  get blocklyExprMode() {
+    return this._blocklyExprMode;
+  }
+
+  setBlocklyExprMode(mode) {
+    const next = mode === 'sexpr' ? 'sexpr' : 'visual';
+    if (this._blocklyExprMode === next) return;
+    this._blocklyExprMode = next;
+    this._render();
+  }
+
+  get activeDevNodes() {
+    const out = new Map();
+    for (const [id, info] of this._activeDevNodes.entries()) {
+      out.set(id, { reason: info.reason, label: info.label, detail: info.detail, updatedAt: info.updatedAt, pinned: Boolean(info.pinned) });
+    }
+    return out;
+  }
+
+  isNodeActiveDev(nodeId) {
+    return this._activeDevNodes.has(nodeId);
+  }
+
+  markNodeActiveDev(nodeId, { reason = 'editing', label = 'IN DEV', detail = '', ttlMs = 0, pinned = false } = {}) {
+    if (!nodeId || !this._graph.getNode(nodeId)) return false;
+    const prev = this._activeDevNodes.get(nodeId);
+    if (prev?.timer) clearTimeout(prev.timer);
+    let timer = null;
+    if (ttlMs > 0 && !pinned) {
+      timer = setTimeout(() => {
+        const cur = this._activeDevNodes.get(nodeId);
+        if (cur && cur.timer === timer) {
+          this._activeDevNodes.delete(nodeId);
+          this._render();
+          this._emit('prisma-active-dev-change', { nodeId, active: false, activeDevNodes: this.activeDevNodes });
+        }
+      }, ttlMs);
+    }
+    this._activeDevNodes.set(nodeId, { reason, label, detail, updatedAt: Date.now(), pinned: Boolean(pinned), timer });
+    this._render();
+    return true;
+  }
+
+  clearNodeActiveDev(nodeId) {
+    const prev = this._activeDevNodes.get(nodeId);
+    if (!prev) return false;
+    if (prev.timer) clearTimeout(prev.timer);
+    this._activeDevNodes.delete(nodeId);
+    this._render();
+    return true;
+  }
+
+  setActiveDevNodes(entries) {
+    // Clear timers on existing non-pinned entries that are being replaced
+    const incoming = entries instanceof Map ? entries : new Map(Object.entries(entries || {}));
+    for (const [id, cur] of Array.from(this._activeDevNodes.entries())) {
+      if (cur.pinned && !incoming.has(id)) continue;
+      if (cur.timer) clearTimeout(cur.timer);
+      this._activeDevNodes.delete(id);
+    }
+    for (const [id, meta] of incoming.entries()) {
+      if (!this._graph.getNode(id)) continue;
+      const m = typeof meta === 'object' && meta ? meta : { reason: 'editing', label: 'IN DEV' };
+      let timer = null;
+      if (m.ttlMs > 0 && !m.pinned) {
+        timer = setTimeout(() => {
+          const cur = this._activeDevNodes.get(id);
+          if (cur && cur.timer === timer) {
+            this._activeDevNodes.delete(id);
+            this._render();
+            this._emit('prisma-active-dev-change', { nodeId: id, active: false, activeDevNodes: this.activeDevNodes });
+          }
+        }, m.ttlMs);
+      }
+      this._activeDevNodes.set(id, {
+        reason: m.reason || 'editing',
+        label: m.label || 'IN DEV',
+        detail: m.detail || '',
+        updatedAt: m.updatedAt || Date.now(),
+        pinned: Boolean(m.pinned),
+        timer,
+      });
+    }
+    this._render();
   }
 
   setDiagnostics(diags = []) {
@@ -2537,6 +2860,7 @@ export class PrismaCanvas extends HTMLElement {
       lens,
       selectedBlockId: this._selectedBlockId,
       diagnostics: this._diagnostics,
+      exprMode: this._blocklyExprMode,
     });
   }
 
@@ -2586,6 +2910,12 @@ export class PrismaCanvas extends HTMLElement {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
         const sel = this._selectedNodeIds.has(n.id) ? ' selected' : '';
         const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
+        const devInfo = this._activeDevNodes.get(n.id) || null;
+        const devCls = devInfo ? ' active-dev' : '';
+        const devReasonAttr = devInfo ? ` data-dev-reason="${this._esc(devInfo.reason || 'editing')}"` : '';
+        const devBadgeHtml = devInfo
+          ? `<span class="active-dev-badge" data-dev-reason="${this._esc(devInfo.reason || 'editing')}" title="${this._esc(devInfo.detail || 'Module under active development')}"><span class="active-dev-dot" aria-hidden="true"></span>${this._esc(devInfo.label || 'IN DEV')}</span>`
+          : '';
         const diagCls = diagNodeNames.has(n.title) || diagNodeIds.has(n.id) ? ' has-diag' : '';
         const unattachedCls =
           (n.kind === 'rule' || n.kind === 'obligation') && n.props?.attached === false ? ' unattached-rule' : '';
@@ -2624,7 +2954,7 @@ export class PrismaCanvas extends HTMLElement {
           : '';
 
         return `
-          <div class="node-card${sel}${liveCls}${diagCls}${unattachedCls}" data-node-id="${this._esc(n.id)}"
+          <div class="node-card${sel}${liveCls}${devCls}${diagCls}${unattachedCls}" data-node-id="${this._esc(n.id)}"${devReasonAttr}
                style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;--node-color:${this._esc(kindMeta.color)}">
             ${inPorts}${outPorts}${pepPortLabelsHtml}
             <div class="node-header">
@@ -2632,7 +2962,7 @@ export class PrismaCanvas extends HTMLElement {
                 <span class="node-icon">${this._esc(kindMeta.icon)}</span>
                 <span class="node-title" title="${this._esc(n.title)}">${this._esc(n.title)}</span>
               </div>
-              ${n.status ? `<span class="node-status${statusTone}">${this._esc(n.status)}</span>` : ''}
+              ${devBadgeHtml || (n.status ? `<span class="node-status${statusTone}">${this._esc(n.status)}</span>` : '')}
             </div>
             <div class="node-body">
               <div class="node-subtitle" title="${this._esc(n.subtitle)}">${this._esc(n.subtitle)}</div>
@@ -2848,6 +3178,7 @@ export class PrismaCanvas extends HTMLElement {
           }
         },
         onZoomUp: () => this.zoomUp(),
+        onSetExprMode: (mode) => this.setBlocklyExprMode(mode),
         onShowQuickPicker: ({ x, y, parentBlockId, slot }) => {
           this.openQuickAdd({ x, y }, { blockTarget: { parentBlockId, slot, index: -1 } });
         },
@@ -3076,11 +3407,24 @@ export class PrismaCanvas extends HTMLElement {
           this._emitSelection();
         }
         const canDrill = this._graph.canDrillInto(nodeId);
+        const isDev = this.isNodeActiveDev(nodeId);
         showContextMenu(root, vp, {
           clientX: e.clientX,
           clientY: e.clientY,
           items: [
             ...(canDrill ? [{ label: 'Drill Into', shortcut: 'Enter', onSelect: () => this.drillInto(nodeId) }] : []),
+            {
+              label: isDev ? 'Clear Active Dev Highlight' : 'Mark as Active Dev',
+              onSelect: () => {
+                if (isDev) {
+                  this.clearNodeActiveDev(nodeId);
+                  this._emit('prisma-active-dev-change', { nodeId, active: false, activeDevNodes: this.activeDevNodes });
+                } else {
+                  this.markNodeActiveDev(nodeId, { reason: 'editing', label: 'IN DEV', detail: 'Pinned as active development', pinned: true });
+                  this._emit('prisma-active-dev-change', { nodeId, active: true, activeDevNodes: this.activeDevNodes });
+                }
+              },
+            },
             { label: 'Rename', shortcut: 'F2', onSelect: () => this.startInlineRename(nodeId) },
             { label: 'Duplicate', shortcut: 'Ctrl+D', onSelect: () => this.duplicateSelection() },
             {

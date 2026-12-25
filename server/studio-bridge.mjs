@@ -198,6 +198,29 @@ function extractJsonObject(text) {
   }
 }
 
+async function getGitDirtyFiles(wsDir) {
+  const dirty = new Map();
+  const top = await execFilePromise('git', ['-C', wsDir, 'rev-parse', '--show-toplevel'], { timeoutMs: 3000 });
+  if (!top.ok) return dirty;
+  const repoRoot = top.stdout.trim();
+  if (!repoRoot) return dirty;
+  const st = await execFilePromise('git', ['-C', wsDir, 'status', '--porcelain', '--untracked-files=all', '--', '.'], { timeoutMs: 3000 });
+  if (!st.ok) return dirty;
+  for (const rawLine of st.stdout.split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    const code = rawLine.slice(0, 2).trim() || 'M';
+    let rel = rawLine.slice(3).trim();
+    const arrow = rel.indexOf(' -> ');
+    if (arrow >= 0) rel = rel.slice(arrow + 4).trim();
+    if (rel.startsWith('"') && rel.endsWith('"')) {
+      try { rel = JSON.parse(rel); } catch {}
+    }
+    const abs = path.resolve(repoRoot, rel);
+    dirty.set(abs, code);
+  }
+  return dirty;
+}
+
 export function createStudioBridgeServer({
   rootDir = path.resolve(process.cwd(), '..'),
   staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
@@ -214,6 +237,7 @@ export function createStudioBridgeServer({
       return { ok: false, status: 404, error: `No telos.workspace.json found in ${wsDir}` };
     }
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const gitDirtyMap = await getGitDirtyFiles(wsDir);
     const modules = [];
     for (const modEntry of manifest.modules || []) {
       const modCheck = resolveSafePath(wsDir, modEntry.path);
@@ -221,6 +245,10 @@ export function createStudioBridgeServer({
         return { ok: false, status: 400, error: `Invalid module path '${modEntry.path}': ${modCheck.error}` };
       }
       const rawText = fs.readFileSync(modCheck.resolved, 'utf8');
+      let mtimeMs = null;
+      try {
+        mtimeMs = Math.trunc(fs.statSync(modCheck.resolved).mtimeMs);
+      } catch {}
       const fmt = await execFilePromise(telosBin, ['fmt', '--input', modCheck.resolved, '--to', 'json']);
       if (!fmt.ok) {
         return {
@@ -230,9 +258,13 @@ export function createStudioBridgeServer({
         };
       }
       const irJson = JSON.parse(fmt.stdout);
+      const gitStatus = gitDirtyMap.get(modCheck.resolved) || '';
       modules.push({
         name: modEntry.name,
         relPath: modEntry.path,
+        mtimeMs,
+        gitDirty: Boolean(gitStatus),
+        gitStatus,
         irJson,
         rawSexpr: rawText,
       });
@@ -248,17 +280,23 @@ export function createStudioBridgeServer({
 
   function snapshotWorkspaceFiles(wsDir) {
     const entries = [];
+    const fileMap = new Map();
+    const modPathToName = new Map();
     const watchDirs = new Set([wsDir]);
     const manifestPath = path.join(wsDir, 'telos.workspace.json');
     const seenFiles = new Set();
 
-    const recordFile = (absPath) => {
+    const recordFile = (absPath, modName = null) => {
+      const rel = path.relative(wsDir, absPath);
+      if (modName) modPathToName.set(rel, modName);
       if (seenFiles.has(absPath)) return;
       seenFiles.add(absPath);
       try {
         const st = fs.statSync(absPath);
         if (st.isFile()) {
-          entries.push(`${path.relative(wsDir, absPath)}:${Math.trunc(st.mtimeMs)}:${st.size}`);
+          const sig = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+          fileMap.set(rel, sig);
+          entries.push(`${rel}:${sig}`);
         }
       } catch {
         // file removed or mid-rename
@@ -275,7 +313,7 @@ export function createStudioBridgeServer({
           if (modCheck.ok) {
             const parentDir = path.dirname(modCheck.resolved);
             if (fs.existsSync(parentDir)) watchDirs.add(parentDir);
-            recordFile(modCheck.resolved);
+            recordFile(modCheck.resolved, mod.name || path.basename(mod.path, '.telos'));
           }
         }
       } catch {
@@ -292,7 +330,7 @@ export function createStudioBridgeServer({
       try {
         for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
           if (ent.isFile() && ent.name.endsWith('.telos')) {
-            recordFile(path.join(dir, ent.name));
+            recordFile(path.join(dir, ent.name), path.basename(ent.name, '.telos'));
           }
         }
       } catch {
@@ -301,7 +339,7 @@ export function createStudioBridgeServer({
     }
 
     entries.sort();
-    return { fingerprint: entries.join('\n'), watchDirs };
+    return { fingerprint: entries.join('\n'), watchDirs, fileMap, modPathToName };
   }
 
   function handleWorkspaceWatch(req, res, wsDir) {
@@ -364,7 +402,17 @@ export function createStudioBridgeServer({
       if (nextSnap.fingerprint === lastSnap.fingerprint) return;
 
       inFlight = true;
+      const prevSnap = lastSnap;
       lastSnap = nextSnap;
+      const changedModules = [];
+      for (const [rel, sig] of nextSnap.fileMap.entries()) {
+        if (prevSnap.fileMap.get(rel) !== sig) {
+          const modName = nextSnap.modPathToName.get(rel);
+          if (modName && !changedModules.includes(modName)) {
+            changedModules.push(modName);
+          }
+        }
+      }
       try {
         const result = await openWorkspace(wsDir);
         if (closed) return;
@@ -373,6 +421,7 @@ export function createStudioBridgeServer({
             ok: true,
             dir: wsDir,
             fingerprint: nextSnap.fingerprint,
+            changedModules,
             updatedAt: Date.now(),
             workspace: result.workspace,
           });

@@ -105,3 +105,70 @@ test('renderBlocklyEditorHtml renders true nested C-blocks, scope rails, contrac
   assert.ok(collapsedHtml.includes('data-collapsed="true"'));
   assert.ok(!collapsedHtml.includes('data-block-id="b_set1"'), 'collapsed body should hide nested children');
 });
+
+test('renderBlocklyEditorHtml renders nested visual expression reporter blocks for single-return functions (e.g. fn:is_valid_id)', () => {
+  const scopeNode = {
+    id: 'mod:morphekvg_labels::fn:is_valid_id',
+    title: 'morphekvg_labels_is_valid_id',
+    subtitle: '(label_id: u32) -> bool',
+    status: 'LOADED',
+    props: {
+      visibility: 'public',
+      params: [{ name: 'label_id', type: 'u32' }],
+      retType: 'bool',
+      effects: [],
+      requires: [],
+      ensures: [],
+    },
+    blocks: [
+      {
+        id: 'b_ret',
+        op: 'RETURN',
+        color: '#10b981',
+        fields: { value: '(and (gte (var label_id) (u32 1)) (lte (var label_id) (u32 65535)))' },
+        args: ['(and (gte (var label_id) (u32 1)) (lte (var label_id) (u32 65535)))'],
+        rawIr: {
+          kind: 'return',
+          value: {
+            kind: 'binary',
+            op: 'and',
+            lhs: {
+              kind: 'binary',
+              op: 'gte',
+              lhs: { kind: 'var', name: 'label_id' },
+              rhs: { kind: 'lit_u32', value: 1 },
+            },
+            rhs: {
+              kind: 'binary',
+              op: 'lte',
+              lhs: { kind: 'var', name: 'label_id' },
+              rhs: { kind: 'lit_u32', value: 65535 },
+            },
+          },
+        },
+      },
+    ],
+  };
+
+  const visualHtml = renderBlocklyEditorHtml({
+    scopeNode,
+    lens: getLens('telos-workspace'),
+    exprMode: 'visual',
+  });
+  assert.ok(visualHtml.includes('blk-expr-slot'), 'missing visual expression slot');
+  assert.ok(visualHtml.includes('bx-logic'), 'missing logic reporter block');
+  assert.ok(visualHtml.includes('bx-cmp'), 'missing comparison reporter block');
+  assert.ok(visualHtml.includes('bx-var'), 'missing variable reporter block');
+  assert.ok(visualHtml.includes('bx-lit'), 'missing literal reporter block');
+  assert.ok(visualHtml.includes('>AND<'), 'missing AND operator chip');
+  assert.ok(visualHtml.includes('>≥<') && visualHtml.includes('>≤<'), 'missing math comparison glyphs');
+  assert.ok(visualHtml.includes('data-blockly-expr-mode="visual"'), 'missing visual/sexpr mode toggle');
+
+  const sexprHtml = renderBlocklyEditorHtml({
+    scopeNode,
+    lens: getLens('telos-workspace'),
+    exprMode: 'sexpr',
+  });
+  assert.ok(!sexprHtml.includes('bx-logic'), 'sexpr mode should not render visual reporter blocks');
+  assert.ok(sexprHtml.includes('(and (gte (var label_id) (u32 1)) (lte (var label_id) (u32 65535)))'));
+});

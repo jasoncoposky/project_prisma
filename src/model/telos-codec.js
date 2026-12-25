@@ -148,10 +148,17 @@ export function formatTelosExpr(e) {
     case 'borrow': return `(borrow ${e.var_name})`;
     case 'borrow_mut': return `(borrow_mut ${e.var_name})`;
     case 'cast': return `(cast ${formatTelosType(e.target_type)} ${formatTelosExpr(e.operand)})`;
+    case 'bitcast': return `(bitcast ${formatTelosType(e.target_type)} ${formatTelosExpr(e.operand)})`;
     case 'ok': return `(ok ${formatTelosType(e.ok_type)} ${formatTelosType(e.err_type)} ${formatTelosExpr(e.value)})`;
     case 'err': return `(err ${formatTelosType(e.ok_type)} ${formatTelosType(e.err_type)} ${formatTelosExpr(e.value)})`;
     case 'slice_len': return `(slice_len ${formatTelosExpr(e.slice)})`;
     case 'slice_index': return `(slice_index ${formatTelosExpr(e.slice)} ${formatTelosExpr(e.index)})`;
+    case 'slice_load_u16':
+      return `(${e.big_endian ? 'slice_load_u16_be' : 'slice_load_u16_le'} ${formatTelosExpr(e.slice)} ${formatTelosExpr(e.offset)})`;
+    case 'slice_load_le':
+      return `(slice_load_${formatTelosType(e.target_type)}_le ${formatTelosExpr(e.slice)} ${formatTelosExpr(e.offset)})`;
+    case 'slice_load_be':
+      return `(slice_load_${formatTelosType(e.target_type)}_be ${formatTelosExpr(e.slice)} ${formatTelosExpr(e.offset)})`;
     case 'slice_eq': return `(slice_eq ${formatTelosExpr(e.a)} ${formatTelosExpr(e.b)})`;
     case 'slice_cmp': return `(slice_cmp ${formatTelosExpr(e.a)} ${formatTelosExpr(e.b)})`;
     case 'strz_as_slice': return `(strz_as_slice ${formatTelosExpr(e.str)})`;
@@ -243,6 +250,14 @@ function sexprAstToIrExpr(node) {
   if (head === 'deref') return { kind: 'deref', operand: sexprAstToIrExpr(node[1]) };
   if (head === 'field') return { kind: 'field_get', base: sexprAstToIrExpr(node[1]), field_name: atomStr(node[2]) };
   if (head === 'cast') return { kind: 'cast', target_type: parseTelosType(atomStr(node[1])), operand: sexprAstToIrExpr(node[2]) };
+  if (head === 'bitcast') return { kind: 'bitcast', target_type: parseTelosType(atomStr(node[1])), operand: sexprAstToIrExpr(node[2]) };
+  if (head === 'slice_load_u16_le' || head === 'slice_load_u16_be') {
+    return { kind: 'slice_load_u16', big_endian: head.endsWith('_be'), slice: sexprAstToIrExpr(node[1]), offset: sexprAstToIrExpr(node[2]) };
+  }
+  if (/^slice_load_(u32|u64|i32|i64|f32|f64)_(le|be)$/.test(head)) {
+    const [, ty, end] = head.match(/^slice_load_([^_]+)_(le|be)$/);
+    return { kind: end === 'be' ? 'slice_load_be' : 'slice_load_le', target_type: ty, slice: sexprAstToIrExpr(node[1]), offset: sexprAstToIrExpr(node[2]) };
+  }
   if (head === 'ok' || head === 'err') {
     return {
       kind: head,
@@ -312,6 +327,8 @@ const STMT_COLORS = {
   FIELD_SET: '#14b8a6',
   DEREF_SET: '#14b8a6',
   SLICE_SET: '#ec4899',
+  SLICE_STORE: '#ec4899',
+  SLICE_COPY: '#ec4899',
   VEC_SET: '#ec4899',
   WITH_LOCK: '#f59e0b',
   RAW: '#64748b',
@@ -429,6 +446,33 @@ export function irStmtToBlock(stmt, jsonPath = '', idPrefix = 'blk') {
         id, op: 'SLICE_SET', color: STMT_COLORS.SLICE_SET,
         args: [`${stmt.var_name}[${iStr}]`, `= ${vStr}`],
         fields: { var_name: stmt.var_name, index: iStr, value: vStr },
+        slots: null, jsonPath, rawIr: deepClone(stmt),
+      };
+    }
+    case 'slice_store_u16':
+    case 'slice_store_le':
+    case 'slice_store_be': {
+      const ofsStr = formatTelosExpr(stmt.offset);
+      const valStr = formatTelosExpr(stmt.value);
+      const ty = stmt.kind === 'slice_store_u16' ? 'u16' : formatTelosType(stmt.value_type || 'u32');
+      const end = stmt.kind === 'slice_store_be' || stmt.big_endian ? 'BE' : 'LE';
+      return {
+        id, op: 'SLICE_STORE', color: STMT_COLORS.SLICE_STORE,
+        args: [`${stmt.var_name}[${ofsStr}]`, `(${ty} ${end}) = ${valStr}`],
+        fields: { var_name: stmt.var_name, offset: ofsStr, value: valStr, value_type: ty, endian: end, kind: stmt.kind },
+        slots: null, jsonPath, rawIr: deepClone(stmt),
+      };
+    }
+    case 'slice_copy': {
+      const dstStr = formatTelosExpr(stmt.dst);
+      const dOfsStr = formatTelosExpr(stmt.dst_ofs);
+      const srcStr = formatTelosExpr(stmt.src);
+      const sOfsStr = formatTelosExpr(stmt.src_ofs);
+      const lenStr = formatTelosExpr(stmt.len);
+      return {
+        id, op: 'SLICE_COPY', color: STMT_COLORS.SLICE_COPY,
+        args: [`${dstStr}[${dOfsStr}]`, `← ${srcStr}[${sOfsStr}]`, `len ${lenStr}`],
+        fields: { dst: dstStr, dst_ofs: dOfsStr, src: srcStr, src_ofs: sOfsStr, len: lenStr },
         slots: null, jsonPath, rawIr: deepClone(stmt),
       };
     }
@@ -577,6 +621,34 @@ export function blockToIrStmt(block) {
         index: parseTelosExpr(f.index || '(i64 0)'),
         value: parseTelosExpr(f.value || '(i64 0)'),
       };
+    case 'SLICE_STORE': {
+      const kind = f.kind || (f.value_type === 'u16' ? 'slice_store_u16' : f.endian === 'BE' ? 'slice_store_be' : 'slice_store_le');
+      if (kind === 'slice_store_u16') {
+        return {
+          kind: 'slice_store_u16',
+          big_endian: f.endian === 'BE',
+          var_name: String(f.var_name || 'dst').trim(),
+          offset: parseTelosExpr(f.offset || '(i64 0)'),
+          value: parseTelosExpr(f.value || '(u32 0)'),
+        };
+      }
+      return {
+        kind,
+        value_type: parseTelosType(f.value_type || 'u32'),
+        var_name: String(f.var_name || 'dst').trim(),
+        offset: parseTelosExpr(f.offset || '(i64 0)'),
+        value: parseTelosExpr(f.value || '(u32 0)'),
+      };
+    }
+    case 'SLICE_COPY':
+      return {
+        kind: 'slice_copy',
+        dst: parseTelosExpr(f.dst || '(var dst)'),
+        dst_ofs: parseTelosExpr(f.dst_ofs || '(i64 0)'),
+        src: parseTelosExpr(f.src || '(var src)'),
+        src_ofs: parseTelosExpr(f.src_ofs || '(i64 0)'),
+        len: parseTelosExpr(f.len || '(i64 0)'),
+      };
     case 'VEC_SET':
       return {
         kind: 'vec_set',
@@ -670,6 +742,9 @@ export function telosWorkspaceToPrismaGraph({ dir = '', manifest = {}, modules =
           relPath: modEntry.relPath || `${modName}.telos`,
           format: manifest.default_format || 'sexpr',
           imports: deepClone(ir.imports || []),
+          mtimeMs: typeof modEntry.mtimeMs === 'number' ? modEntry.mtimeMs : null,
+          gitDirty: Boolean(modEntry.gitDirty),
+          gitStatus: modEntry.gitStatus || '',
           _rawExtras: rawExtras,
         },
         blocks: [],

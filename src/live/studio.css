@@ -1202,6 +1202,31 @@ prisma-canvas {
 }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
+.status-tag[data-tone="dev"] {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+.module-btn.active-dev {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.08);
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+.module-btn.active-dev[data-dev-reason="proving"] {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.08);
+  box-shadow: inset 3px 0 0 #38bdf8;
+}
+@keyframes studio-dev-badge-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .module-btn.active-dev .dev-tag {
+    animation: studio-dev-badge-pulse 1.8s ease-in-out infinite;
+  }
+}
+
 /* Reduced-motion gate (WCAG 2.3.3) */
 @media (prefers-reduced-motion: reduce) {
   .btn,

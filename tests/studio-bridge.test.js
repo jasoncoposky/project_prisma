@@ -176,6 +176,9 @@ test('studio bridge health, security boundary, new/discover/open/save/verify lif
     assert.equal(changedEv.ok, true);
     assert.equal(changedEv.workspace.modules.length, 2);
     assert.ok(changedEv.workspace.modules.some((m) => m.name === 'extra'));
+    assert.ok(Array.isArray(changedEv.changedModules) && changedEv.changedModules.includes('extra'), 'expected changedModules to include extra');
+    assert.equal(typeof changedEv.workspace.modules[0].mtimeMs, 'number', 'expected mtimeMs metadata on workspace modules');
+    assert.equal(typeof changedEv.workspace.modules[0].gitDirty, 'boolean', 'expected gitDirty metadata on workspace modules');
     ac.abort();
     await reader.cancel().catch(() => {});
   } finally {

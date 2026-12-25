@@ -8,6 +8,7 @@
  */
 
 import { genBlockId, upgradeFlatBlocksToTree } from '../model/graph.js';
+import { parseTelosExpr, formatTelosType } from '../model/telos-codec.js';
 
 export const BLOCK_PALETTE = [
   {
@@ -303,11 +304,155 @@ function countBlocksRecursive(list) {
   return n;
 }
 
-function formatBlockSummaryPills(b) {
+const BIN_OP_META = {
+  and: { sym: 'AND', cls: 'bx-logic' },
+  or: { sym: 'OR', cls: 'bx-logic' },
+  eq: { sym: '=', cls: 'bx-cmp' },
+  neq: { sym: '≠', cls: 'bx-cmp' },
+  lt: { sym: '<', cls: 'bx-cmp' },
+  lte: { sym: '≤', cls: 'bx-cmp' },
+  gt: { sym: '>', cls: 'bx-cmp' },
+  gte: { sym: '≥', cls: 'bx-cmp' },
+  add: { sym: '+', cls: 'bx-math' },
+  sub: { sym: '−', cls: 'bx-math' },
+  mul: { sym: '×', cls: 'bx-math' },
+  div: { sym: '÷', cls: 'bx-math' },
+  rem: { sym: '%', cls: 'bx-math' },
+  bit_and: { sym: '&', cls: 'bx-math' },
+  bit_or: { sym: '|', cls: 'bx-math' },
+  bit_xor: { sym: '^', cls: 'bx-math' },
+  shl: { sym: '<<', cls: 'bx-math' },
+  shr: { sym: '>>', cls: 'bx-math' },
+};
+
+const UNARY_OP_META = {
+  not: { sym: 'NOT', cls: 'bx-logic' },
+  neg: { sym: '−', cls: 'bx-math' },
+  bit_not: { sym: '~', cls: 'bx-math' },
+  bit_ctz: { sym: 'ctz', cls: 'bx-math' },
+  bit_clz: { sym: 'clz', cls: 'bx-math' },
+  bit_popcnt: { sym: 'popcnt', cls: 'bx-math' },
+  bit_bswap: { sym: 'bswap', cls: 'bx-math' },
+};
+
+function resolveExprAst(rawText, rawExpr) {
+  if (rawExpr && typeof rawExpr === 'object' && rawExpr.kind) {
+    return rawExpr;
+  }
+  const s = String(rawText ?? '').trim();
+  if (!s || s === 'void') return null;
+  try {
+    const parsed = parseTelosExpr(s);
+    if (parsed && typeof parsed === 'object' && parsed.kind) return parsed;
+  } catch {
+    // fallback to plain pill when expression is non-Telos (e.g. Lithos / Dendron prose)
+  }
+  return null;
+}
+
+export function renderExprAstHtml(expr, depth = 0) {
+  if (!expr || typeof expr !== 'object' || !expr.kind) {
+    return `<span class="bx-block bx-lit">${esc(String(expr ?? ''))}</span>`;
+  }
+  const dAttr = `data-bx-depth="${Math.min(depth, 5)}"`;
+  switch (expr.kind) {
+    case 'var':
+      return `<span class="bx-block bx-var" ${dAttr}><span class="bx-var-dot"></span>${esc(expr.name)}</span>`;
+    case 'lit_bool':
+      return `<span class="bx-block bx-lit bx-lit-bool" ${dAttr}>${expr.value ? 'true' : 'false'}</span>`;
+    case 'lit_i32':
+    case 'lit_i64':
+    case 'lit_u32':
+    case 'lit_u64':
+    case 'lit_f64': {
+      const ty = expr.kind.slice(4);
+      return `<span class="bx-block bx-lit bx-lit-num" ${dAttr}><span>${esc(expr.value)}</span><span class="bx-type-tag">${esc(ty)}</span></span>`;
+    }
+    case 'lit_str_z':
+      return `<span class="bx-block bx-lit bx-lit-str" ${dAttr}>${esc(JSON.stringify(expr.value ?? ''))}</span>`;
+    case 'binary': {
+      const meta = BIN_OP_META[expr.op] || { sym: expr.op, cls: 'bx-math' };
+      return `<span class="bx-block ${meta.cls}" ${dAttr}>${renderExprAstHtml(expr.lhs, depth + 1)}<span class="bx-op">${esc(meta.sym)}</span>${renderExprAstHtml(expr.rhs, depth + 1)}</span>`;
+    }
+    case 'unary': {
+      const meta = UNARY_OP_META[expr.op] || { sym: expr.op, cls: 'bx-math' };
+      return `<span class="bx-block ${meta.cls}" ${dAttr}><span class="bx-op">${esc(meta.sym)}</span>${renderExprAstHtml(expr.operand, depth + 1)}</span>`;
+    }
+    case 'call': {
+      const callee = String(expr.callee_id || '').replace(/^fn:/, '');
+      const argsHtml = (expr.args || []).map((a) => renderExprAstHtml(a, depth + 1)).join('');
+      return `<span class="bx-block bx-call" ${dAttr}><span class="bx-op">ƒ ${esc(callee)}</span>${argsHtml ? `<span class="bx-args">${argsHtml}</span>` : ''}</span>`;
+    }
+    case 'cast':
+    case 'bitcast': {
+      const ty = formatTelosType(expr.target_type);
+      const lbl = expr.kind === 'bitcast' ? 'bitcast' : 'cast';
+      return `<span class="bx-block bx-cast" ${dAttr}><span class="bx-op">${lbl} ${esc(ty)}</span>${renderExprAstHtml(expr.operand, depth + 1)}</span>`;
+    }
+    case 'field_get':
+      return `<span class="bx-block bx-struct" ${dAttr}>${renderExprAstHtml(expr.base, depth + 1)}<span class="bx-op">.${esc(expr.field_name)}</span></span>`;
+    case 'borrow':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">&amp;</span><span class="bx-block bx-var">${esc(expr.var_name)}</span></span>`;
+    case 'borrow_mut':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">&amp;mut</span><span class="bx-block bx-var">${esc(expr.var_name)}</span></span>`;
+    case 'deref':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">*</span>${renderExprAstHtml(expr.operand, depth + 1)}</span>`;
+    case 'ok':
+    case 'err':
+      return `<span class="bx-block ${expr.kind === 'ok' ? 'bx-lit-bool' : 'bx-mem'}" ${dAttr}><span class="bx-op">${expr.kind === 'ok' ? 'Ok' : 'Err'}</span>${renderExprAstHtml(expr.value, depth + 1)}</span>`;
+    case 'slice_len':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">len</span>${renderExprAstHtml(expr.slice, depth + 1)}</span>`;
+    case 'slice_index':
+      return `<span class="bx-block bx-mem" ${dAttr}>${renderExprAstHtml(expr.slice, depth + 1)}<span class="bx-op">[</span>${renderExprAstHtml(expr.index, depth + 1)}<span class="bx-op">]</span></span>`;
+    case 'slice_load_u16':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">load u16 ${expr.big_endian ? 'BE' : 'LE'}</span>${renderExprAstHtml(expr.slice, depth + 1)}<span class="bx-op">@</span>${renderExprAstHtml(expr.offset, depth + 1)}</span>`;
+    case 'slice_load_le':
+    case 'slice_load_be': {
+      const ty = formatTelosType(expr.target_type || 'u32');
+      const end = expr.kind === 'slice_load_be' ? 'BE' : 'LE';
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">load ${esc(ty)} ${end}</span>${renderExprAstHtml(expr.slice, depth + 1)}<span class="bx-op">@</span>${renderExprAstHtml(expr.offset, depth + 1)}</span>`;
+    }
+    case 'slice_eq':
+    case 'slice_cmp':
+      return `<span class="bx-block bx-cmp" ${dAttr}>${renderExprAstHtml(expr.a, depth + 1)}<span class="bx-op">${expr.kind === 'slice_eq' ? 'slice =' : 'slice cmp'}</span>${renderExprAstHtml(expr.b, depth + 1)}</span>`;
+    case 'strz_as_slice':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">as_slice</span>${renderExprAstHtml(expr.str, depth + 1)}</span>`;
+    case 'vec_len':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">vec.len</span>${renderExprAstHtml(expr.vec, depth + 1)}</span>`;
+    case 'vec_as_slice':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">vec.slice</span>${renderExprAstHtml(expr.vec, depth + 1)}</span>`;
+    case 'vec_borrow':
+      return `<span class="bx-block bx-mem" ${dAttr}>${renderExprAstHtml(expr.vec, depth + 1)}<span class="bx-op">[</span>${renderExprAstHtml(expr.index, depth + 1)}<span class="bx-op">]</span></span>`;
+    case 'vec_new':
+      return `<span class="bx-block bx-mem" ${dAttr}><span class="bx-op">vec_new&lt;${esc(formatTelosType(expr.elem_type))}&gt;</span></span>`;
+    case 'struct_init': {
+      const vals = (expr.field_values || []).map((v) => renderExprAstHtml(v, depth + 1)).join('');
+      return `<span class="bx-block bx-struct" ${dAttr}><span class="bx-op">${esc(expr.type_name)}</span><span class="bx-args">${vals}</span></span>`;
+    }
+    default:
+      return `<span class="bx-block bx-lit" ${dAttr}>${esc(JSON.stringify(expr))}</span>`;
+  }
+}
+
+function formatBlockSummaryPills(b, { exprMode = 'visual' } = {}) {
   const op = String(b.op || 'RAW').toUpperCase();
   const f = b.fields || {};
+  const rawIr = !b._dirty && b.rawIr && typeof b.rawIr === 'object' ? b.rawIr : null;
   const pill = (fieldKey, text, cls = '') =>
     `<button type="button" class="blk-pill ${cls}" data-inline-edit="${esc(fieldKey)}" data-block-id="${esc(b.id)}" title="Click to edit ${esc(fieldKey)}">${esc(text)}</button>`;
+  const exprSlot = (fieldKey, text, rawExpr = null, cls = 'pill-expr') => {
+    const str = String(text ?? '').trim();
+    if (!str || str === 'void') {
+      return pill(fieldKey, 'void', cls);
+    }
+    if (exprMode === 'visual') {
+      const ast = resolveExprAst(str, rawExpr);
+      if (ast) {
+        return `<span class="blk-expr-slot ${cls}" role="button" tabindex="0" data-inline-edit="${esc(fieldKey)}" data-block-id="${esc(b.id)}" title="Click to edit expression: ${esc(str)}">${renderExprAstHtml(ast, 0)}</span>`;
+      }
+    }
+    return pill(fieldKey, str, cls);
+  };
 
   switch (op) {
     case 'WHEN':
@@ -346,40 +491,44 @@ function formatBlockSummaryPills(b) {
       if (!init && b.args?.[1]) {
         init = String(b.args[1]).replace(/^\s*=\s*/, '').trim();
       }
-      return `${pill('name', name || 'v', 'pill-ident')}<span class="blk-sep">:</span>${pill('type', type || 'i64', 'pill-type')}<span class="blk-sep">=</span>${pill('init', init || '(i64 0)', 'pill-expr')}`;
+      return `${pill('name', name || 'v', 'pill-ident')}<span class="blk-sep">:</span>${pill('type', type || 'i64', 'pill-type')}<span class="blk-sep">=</span>${exprSlot('init', init || '(i64 0)', rawIr?.init, 'pill-expr')}`;
     }
     case 'SET': {
       const name = f.name || (b.args?.[0] ? String(b.args[0]).trim() : 'x');
       const val = f.value || (b.args?.[1] ? String(b.args[1]).replace(/^\s*=\s*/, '').trim() : '(i64 0)');
-      return `${pill('name', name, 'pill-ident')}<span class="blk-sep">=</span>${pill('value', val, 'pill-expr')}`;
+      return `${pill('name', name, 'pill-ident')}<span class="blk-sep">=</span>${exprSlot('value', val, rawIr?.value, 'pill-expr')}`;
     }
     case 'IF':
-      return pill('cond', f.cond || b.args?.[0] || '(bool true)', 'pill-cond');
+      return exprSlot('cond', f.cond || b.args?.[0] || '(bool true)', rawIr?.cond, 'pill-cond');
     case 'WHILE': {
       const invCount = Array.isArray(f.invariants) ? f.invariants.length : 0;
       const decHtml = f.decreases ? `<span class="blk-chip chip-dec">decreases ${esc(f.decreases)}</span>` : '';
       const invHtml = invCount > 0 ? `<span class="blk-chip chip-inv">inv ×${invCount}</span>` : '';
-      return `${pill('cond', f.cond || b.args?.[0] || '(bool false)', 'pill-cond')}${invHtml}${decHtml}`;
+      return `${exprSlot('cond', f.cond || b.args?.[0] || '(bool false)', rawIr?.cond, 'pill-cond')}${invHtml}${decHtml}`;
     }
     case 'MATCH':
-      return pill('scrutinee', f.scrutinee || b.args?.[0] || '(var x)', 'pill-cond');
+      return exprSlot('scrutinee', f.scrutinee || b.args?.[0] || '(var x)', rawIr?.scrutinee, 'pill-cond');
     case 'RETURN':
     case 'RET':
-      return pill('value', f.value || b.args?.[0] || 'void', 'pill-expr');
+      return exprSlot('value', f.value || b.args?.[0] || 'void', rawIr?.value, 'pill-expr');
     case 'CALL':
-      return pill('expr', f.expr || b.args?.[0] || '(call "fn:noop")', 'pill-expr');
+      return exprSlot('expr', f.expr || b.args?.[0] || '(call "fn:noop")', rawIr?.expr, 'pill-expr');
     case 'FIELD_SET':
-      return `${pill('var_name', f.var_name || 's', 'pill-ident')}<span class="blk-sep">.</span>${pill('field_name', f.field_name || 'field', 'pill-ident')}<span class="blk-sep">=</span>${pill('value', f.value || '(i64 0)', 'pill-expr')}`;
+      return `${pill('var_name', f.var_name || 's', 'pill-ident')}<span class="blk-sep">.</span>${pill('field_name', f.field_name || 'field', 'pill-ident')}<span class="blk-sep">=</span>${exprSlot('value', f.value || '(i64 0)', rawIr?.value, 'pill-expr')}`;
     case 'DEREF_SET':
-      return `<span class="blk-sep">*</span>${pill('var_name', f.var_name || 'p', 'pill-ident')}<span class="blk-sep">=</span>${pill('value', f.value || '(i64 0)', 'pill-expr')}`;
+      return `<span class="blk-sep">*</span>${pill('var_name', f.var_name || 'p', 'pill-ident')}<span class="blk-sep">=</span>${exprSlot('value', f.value || '(i64 0)', rawIr?.value, 'pill-expr')}`;
     case 'SLICE_SET':
-      return `${pill('var_name', f.var_name || 'buf', 'pill-ident')}<span class="blk-sep">[</span>${pill('index', f.index || '(i64 0)', 'pill-expr')}<span class="blk-sep">] =</span>${pill('value', f.value || '(i64 0)', 'pill-expr')}`;
+      return `${pill('var_name', f.var_name || 'buf', 'pill-ident')}<span class="blk-sep">[</span>${exprSlot('index', f.index || '(i64 0)', rawIr?.index, 'pill-expr')}<span class="blk-sep">] =</span>${exprSlot('value', f.value || '(i64 0)', rawIr?.value, 'pill-expr')}`;
+    case 'SLICE_STORE':
+      return `${pill('var_name', f.var_name || 'dst', 'pill-ident')}<span class="blk-sep">@</span>${exprSlot('offset', f.offset || '(i64 0)', rawIr?.offset, 'pill-expr')}<span class="blk-chip chip-inv">${esc(f.value_type || 'u32')} ${esc(f.endian || 'LE')}</span><span class="blk-sep">=</span>${exprSlot('value', f.value || '(u32 0)', rawIr?.value, 'pill-expr')}`;
+    case 'SLICE_COPY':
+      return `${exprSlot('dst', f.dst || '(var dst)', rawIr?.dst, 'pill-expr')}<span class="blk-sep">@</span>${exprSlot('dst_ofs', f.dst_ofs || '(i64 0)', rawIr?.dst_ofs, 'pill-expr')}<span class="blk-sep">←</span>${exprSlot('src', f.src || '(var src)', rawIr?.src, 'pill-expr')}<span class="blk-sep">@</span>${exprSlot('src_ofs', f.src_ofs || '(i64 0)', rawIr?.src_ofs, 'pill-expr')}<span class="blk-sep">len</span>${exprSlot('len', f.len || '(i64 0)', rawIr?.len, 'pill-expr')}`;
     case 'VEC_SET':
-      return `${pill('vec', f.vec || '(var v)', 'pill-expr')}<span class="blk-sep">[</span>${pill('index', f.index || '(i64 0)', 'pill-expr')}<span class="blk-sep">] =</span>${pill('value', f.value || '(i64 0)', 'pill-expr')}`;
+      return `${exprSlot('vec', f.vec || '(var v)', rawIr?.vec, 'pill-expr')}<span class="blk-sep">[</span>${exprSlot('index', f.index || '(i64 0)', rawIr?.index, 'pill-expr')}<span class="blk-sep">] =</span>${exprSlot('value', f.value || '(i64 0)', rawIr?.value, 'pill-expr')}`;
     case 'WITH_LOCK':
     case 'WITH_READ_LOCK':
     case 'WITH_WRITE_LOCK':
-      return `${pill('mutex', f.mutex || '(var mtx)', 'pill-expr')}<span class="blk-sep">as</span>${pill('guard_name', f.guard_name || 'guard', 'pill-ident')}`;
+      return `${exprSlot('mutex', f.mutex || '(var mtx)', rawIr?.mutex || rawIr?.rwlock, 'pill-expr')}<span class="blk-sep">as</span>${pill('guard_name', f.guard_name || 'guard', 'pill-ident')}`;
     default:
       return (b.args || []).map((a) => `<span class="blk-arg">${esc(a)}</span>`).join('');
   }
@@ -399,7 +548,7 @@ function renderScopeAddButton(parentBlockId, slotName, label) {
   `;
 }
 
-function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, diagByPath, depth, lensId }) {
+function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, diagByPath, depth, lensId, exprMode = 'visual' }) {
   let html = renderDropSlot(parentBlockId, slotName, 0);
   for (let i = 0; i < blocks.length; ++i) {
     html += renderSingleBlock(blocks[i], {
@@ -411,13 +560,14 @@ function renderBlockList(blocks, { parentBlockId, slotName, selectedBlockId, dia
       diagByPath,
       depth,
       lensId,
+      exprMode,
     });
     html += renderDropSlot(parentBlockId, slotName, i + 1);
   }
   return html;
 }
 
-function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, selectedBlockId, diagByPath, depth, lensId }) {
+function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, selectedBlockId, diagByPath, depth, lensId, exprMode = 'visual' }) {
   const op = String(b.op || 'RAW').toUpperCase();
   const isContainer = Boolean(b.slots);
   const isSelected = b.id === selectedBlockId;
@@ -452,7 +602,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
         <div class="cblock-head">
           <span class="blk-grip" title="Drag to reorder or nest">⋮⋮</span>
           <span class="blk-op">${esc(op)}</span>
-          <div class="blk-pills">${formatBlockSummaryPills(b)}</div>
+          <div class="blk-pills">${formatBlockSummaryPills(b, { exprMode })}</div>
           ${toolbarHtml}
         </div>
         ${diagHtml}
@@ -475,7 +625,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
           <div class="cblock-branch-label">THEN</div>
           <div class="cblock-rail">
             <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="then">
-              ${renderBlockList(b.slots.then, { parentBlockId: b.id, slotName: 'then', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
+              ${renderBlockList(b.slots.then, { parentBlockId: b.id, slotName: 'then', selectedBlockId, diagByPath, depth: depth + 1, lensId, exprMode })}
               ${renderScopeAddButton(b.id, 'then', 'THEN')}
             </div>
           </div>
@@ -484,7 +634,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
           <div class="cblock-branch-label branch-else">ELSE</div>
           <div class="cblock-rail">
             <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="else">
-              ${renderBlockList(b.slots.else || [], { parentBlockId: b.id, slotName: 'else', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
+              ${renderBlockList(b.slots.else || [], { parentBlockId: b.id, slotName: 'else', selectedBlockId, diagByPath, depth: depth + 1, lensId, exprMode })}
               ${renderScopeAddButton(b.id, 'else', 'ELSE')}
             </div>
           </div>
@@ -498,7 +648,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
             <div class="cblock-branch-label branch-arm">ARM ${esc(arm.tag)}(${esc(arm.binding || '_')})</div>
             <div class="cblock-rail">
               <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="arm:${esc(arm.id)}">
-                ${renderBlockList(arm.body || [], { parentBlockId: b.id, slotName: `arm:${arm.id}`, selectedBlockId, diagByPath, depth: depth + 1, lensId })}
+                ${renderBlockList(arm.body || [], { parentBlockId: b.id, slotName: `arm:${arm.id}`, selectedBlockId, diagByPath, depth: depth + 1, lensId, exprMode })}
                 ${renderScopeAddButton(b.id, `arm:${arm.id}`, arm.tag)}
               </div>
             </div>
@@ -510,7 +660,7 @@ function renderSingleBlock(b, { parentBlockId, slotName, index, siblingCount, se
       bodyHtml = `
         <div class="cblock-rail">
           <div class="cblock-children" data-parent-block="${esc(b.id)}" data-slot="body">
-            ${renderBlockList(b.slots.body || [], { parentBlockId: b.id, slotName: 'body', selectedBlockId, diagByPath, depth: depth + 1, lensId })}
+            ${renderBlockList(b.slots.body || [], { parentBlockId: b.id, slotName: 'body', selectedBlockId, diagByPath, depth: depth + 1, lensId, exprMode })}
             ${renderScopeAddButton(b.id, 'body', op)}
           </div>
         </div>
@@ -546,6 +696,7 @@ export function renderBlocklyEditorHtml({
   lens,
   selectedBlockId = null,
   diagnostics = [],
+  exprMode = 'visual',
 }) {
   const blocks = upgradeFlatBlocksToTree(scopeNode.blocks || []);
   const diagByPath = new Map();
@@ -606,6 +757,14 @@ export function renderBlocklyEditorHtml({
             <code class="contract-sig">${esc(sigText)}</code>
           </div>
           <div class="contract-ribbon-actions">
+            ${
+              isTelos
+                ? `<div class="expr-mode-seg" role="group" aria-label="Expression view mode">
+                     <button type="button" class="expr-mode-btn${exprMode === 'visual' ? ' active' : ''}" data-blockly-expr-mode="visual" title="Render nested Blockly reporter blocks">Blocks</button>
+                     <button type="button" class="expr-mode-btn${exprMode === 'sexpr' ? ' active' : ''}" data-blockly-expr-mode="sexpr" title="Render raw Telos S-expressions">S-Expr</button>
+                   </div>`
+                : ''
+            }
             <span class="contract-status" data-tone="${statusTone}">${esc(scopeNode.status || 'DRAFT')}</span>
             <button type="button" class="ribbon-btn" data-blockly-zoom-up>${backLabel}</button>
           </div>
@@ -617,7 +776,7 @@ export function renderBlocklyEditorHtml({
         ${
           blocks.length === 0
             ? `<div class="blockly-empty">No statements yet. Click <strong>+ Add block</strong> below or press <strong>Ctrl+K</strong> to add rule blocks.</div>`
-            : renderBlockList(blocks, { parentBlockId: null, slotName: 'root', selectedBlockId, diagByPath, depth: 0, lensId: lens?.id })
+            : renderBlockList(blocks, { parentBlockId: null, slotName: 'root', selectedBlockId, diagByPath, depth: 0, lensId: lens?.id, exprMode })
         }
         ${renderScopeAddButton('', 'root', '')}
       </div>
@@ -627,13 +786,22 @@ export function renderBlocklyEditorHtml({
 
 export function wireBlocklyEditorEvents(
   container,
-  { graph, scopeNodeId, onSelectBlock, onMutate, onZoomUp, onShowQuickPicker }
+  { graph, scopeNodeId, onSelectBlock, onMutate, onZoomUp, onShowQuickPicker, onSetExprMode }
 ) {
   if (!container) return;
 
   // Back to Module
   container.querySelector('[data-blockly-zoom-up]')?.addEventListener('click', () => {
     onZoomUp?.();
+  });
+
+  // Visual Blocks vs S-Expr mode switch
+  container.querySelectorAll('[data-blockly-expr-mode]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mode = btn.getAttribute('data-blockly-expr-mode');
+      if (mode) onSetExprMode?.(mode);
+    });
   });
 
   // Collapse / expand containers
@@ -655,49 +823,60 @@ export function wireBlocklyEditorEvents(
     });
   });
 
-  // Inline pill editing
+  // Inline pill / expression-block editing
+  const beginInlineEdit = (btn) => {
+    const blkId = btn.dataset.blockId;
+    const fieldKey = btn.dataset.inlineEdit;
+    const blk = graph.findBlock(scopeNodeId, blkId);
+    if (!blk) return;
+    onSelectBlock?.(blkId);
+
+    const curVal = blk.fields?.[fieldKey] ?? '';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'blk-inline-input';
+    input.value = String(curVal);
+    input.size = Math.max(8, Math.min(64, String(curVal).length + 3));
+    btn.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let committed = false;
+    const commit = () => {
+      if (committed) return;
+      committed = true;
+      const nextVal = input.value;
+      if (nextVal !== String(curVal)) {
+        graph.updateBlock(scopeNodeId, blkId, { fields: { [fieldKey]: nextVal } });
+        onMutate?.('edit-block', { reselectBlock: blkId });
+      } else {
+        onMutate?.('cancel-inline', { reselectBlock: blkId });
+      }
+    };
+    input.addEventListener('keydown', (ke) => {
+      ke.stopPropagation();
+      if (ke.key === 'Enter') {
+        ke.preventDefault();
+        commit();
+      } else if (ke.key === 'Escape') {
+        committed = true;
+        onMutate?.('cancel-inline', { reselectBlock: blkId });
+      }
+    });
+    input.addEventListener('blur', commit);
+  };
+
   container.querySelectorAll('[data-inline-edit]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const blkId = btn.dataset.blockId;
-      const fieldKey = btn.dataset.inlineEdit;
-      const blk = graph.findBlock(scopeNodeId, blkId);
-      if (!blk) return;
-      onSelectBlock?.(blkId);
-
-      const curVal = blk.fields?.[fieldKey] ?? '';
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'blk-inline-input';
-      input.value = String(curVal);
-      input.size = Math.max(8, Math.min(48, String(curVal).length + 3));
-      btn.replaceWith(input);
-      input.focus();
-      input.select();
-
-      let committed = false;
-      const commit = () => {
-        if (committed) return;
-        committed = true;
-        const nextVal = input.value;
-        if (nextVal !== String(curVal)) {
-          graph.updateBlock(scopeNodeId, blkId, { fields: { [fieldKey]: nextVal } });
-          onMutate?.('edit-block', { reselectBlock: blkId });
-        } else {
-          onMutate?.('cancel-inline', { reselectBlock: blkId });
-        }
-      };
-      input.addEventListener('keydown', (ke) => {
-        ke.stopPropagation();
-        if (ke.key === 'Enter') {
-          ke.preventDefault();
-          commit();
-        } else if (ke.key === 'Escape') {
-          committed = true;
-          onMutate?.('cancel-inline', { reselectBlock: blkId });
-        }
-      });
-      input.addEventListener('blur', commit);
+      beginInlineEdit(btn);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        beginInlineEdit(btn);
+      }
     });
   });
 
