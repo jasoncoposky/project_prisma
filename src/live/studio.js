@@ -113,6 +113,8 @@ const state = {
   dirtyTree: false,
   dirtyFeed: false,
   dirtyPayload: false,
+  restoringHistory: false,
+  lastHistoryKey: '',
   lastSeq: null,
   lastHlc: null,
   lastAnnounce: '',
@@ -573,11 +575,12 @@ function applyLoadedGraph(graph) {
   updateTelemetry();
 }
 
-async function openLocalDir(dir) {
+async function openLocalDir(dir, { skipHistory = false } = {}) {
   try {
     const { graph } = await session.openLocalWorkspace(dir);
     state.showingSample = false;
     applyLoadedGraph(graph);
+    if (!skipHistory) recordNavHistory();
     announce(`Opened local Telos workspace: ${graph.title}`);
     return true;
   } catch (err) {
@@ -665,9 +668,9 @@ async function handleVerifyWorkspace() {
   }
 }
 
-async function handleCloseWorkspace() {
+async function handleCloseWorkspace({ skipDirty = false, skipHistory = false } = {}) {
   if (!session.isOpen()) return;
-  if (!(await confirmIfDirty('close the workspace'))) return;
+  if (!skipDirty && !(await confirmIfDirty('close the workspace'))) return;
   stopSimulation();
   cdcClient.disconnect();
   session.closeWorkspace();
@@ -680,6 +683,7 @@ async function handleCloseWorkspace() {
   renderStudioInspector();
   renderDiagnostics('No workspace open.', '');
   updateTelemetry();
+  if (!skipHistory) recordNavHistory();
   announce('Workspace closed');
 }
 
@@ -980,11 +984,12 @@ saveWsBtn.addEventListener('click', () => handleSaveWorkspace());
 verifyWsBtn.addEventListener('click', () => handleVerifyWorkspace());
 closeWsBtn.addEventListener('click', () => handleCloseWorkspace());
 
-const loadSample = () => {
+const loadSample = ({ skipHistory = false } = {}) => {
   stopSimulation();
   cdcClient.disconnect();
   const ds = SAMPLE_DATASETS[lensSelect.value] || SAMPLE_DATASETS['telos-workspace'];
   session.mode = 'sample';
+  session.dir = '';
   session.name = ds.title || lensSelect.value;
   state.showingSample = true;
   canvas.setGraph(ds);
@@ -993,13 +998,14 @@ const loadSample = () => {
   renderModuleTree();
   renderStudioInspector();
   updateTelemetry();
+  if (!skipHistory) recordNavHistory();
   announce(`Loaded ${lensSelect.value} sample dataset`);
 };
 loadSampleBtn.addEventListener('click', () => {
   cdcPopover.hidden = true;
   loadSample();
 });
-welcomeSampleBtn.addEventListener('click', loadSample);
+welcomeSampleBtn.addEventListener('click', () => loadSample());
 
 lensSelect.addEventListener('change', () => {
   if (session.mode === 'sample' || !session.isOpen()) {
@@ -1052,11 +1058,102 @@ clearFeedBtn.addEventListener('click', () => {
   updateTelemetry();
 });
 
+// Browser Back/Forward Navigation History (History API)
+function snapshotNavState() {
+  return {
+    prismaNav: true,
+    mode: session.mode || 'closed',
+    dir: session.dir || '',
+    lens: canvas.lens || lensSelect.value || 'telos-workspace',
+    scopeId: canvas.scopeId ?? null,
+  };
+}
+
+function recordNavHistory({ replace = false } = {}) {
+  if (state.restoringHistory) return;
+  const snap = snapshotNavState();
+  const key = JSON.stringify([snap.mode, snap.dir, snap.lens, snap.scopeId]);
+  if (!replace && key === state.lastHistoryKey) return;
+  state.lastHistoryKey = key;
+
+  try {
+    let nextUrl = undefined;
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      const u = new URL(window.location.href);
+      u.searchParams.delete('open');
+      u.searchParams.delete('lens');
+      u.searchParams.delete('drill');
+      u.searchParams.delete('welcome');
+      if (snap.mode === 'bridge-telos' && snap.dir) {
+        u.searchParams.set('open', snap.dir);
+      } else if (snap.mode === 'closed') {
+        u.searchParams.set('welcome', '1');
+      } else if (snap.lens) {
+        u.searchParams.set('lens', snap.lens);
+      }
+      if (snap.scopeId) {
+        u.searchParams.set('drill', snap.scopeId);
+      }
+      nextUrl = u.pathname + u.search + u.hash;
+    }
+    if (replace) {
+      window.history.replaceState(snap, '', nextUrl);
+    } else {
+      window.history.pushState(snap, '', nextUrl);
+    }
+  } catch {
+    // Ignore history API restrictions in sandboxed/file contexts
+  }
+}
+
+window.addEventListener('popstate', async (e) => {
+  const snap = e.state;
+  if (!snap || !snap.prismaNav) return;
+  state.restoringHistory = true;
+  try {
+    const key = JSON.stringify([snap.mode, snap.dir, snap.lens, snap.scopeId]);
+    state.lastHistoryKey = key;
+
+    if (snap.mode === 'bridge-telos' && snap.dir) {
+      if (session.mode !== 'bridge-telos' || session.dir !== snap.dir) {
+        await openLocalDir(snap.dir, { skipHistory: true });
+      }
+    } else if (snap.mode === 'sample') {
+      if (snap.lens && lensSelect.value !== snap.lens) {
+        lensSelect.value = snap.lens;
+      }
+      if (session.mode !== 'sample' || canvas.lens !== (snap.lens || lensSelect.value)) {
+        loadSample({ skipHistory: true });
+      }
+    } else if (snap.mode === 'closed') {
+      if (session.isOpen()) {
+        await handleCloseWorkspace({ skipDirty: true, skipHistory: true });
+      }
+    }
+
+    const targetScope = snap.scopeId ?? null;
+    if (canvas.scopeId !== targetScope) {
+      if (targetScope === null || canvas.graph.canDrillInto(targetScope)) {
+        canvas.drillInto(targetScope);
+      } else {
+        canvas.drillInto(null);
+      }
+    }
+    renderPalette();
+    renderModuleTree();
+    renderStudioInspector();
+    updateTelemetry();
+  } finally {
+    state.restoringHistory = false;
+  }
+});
+
 // Sync Studio rails on canvas changes
 canvas.addEventListener('prisma-drill', () => {
   renderPalette();
   renderModuleTree();
   renderStudioInspector();
+  recordNavHistory();
 });
 canvas.addEventListener('prisma-select', () => {
   renderModuleTree();
@@ -1119,14 +1216,16 @@ renderFeed();
 
   if (initialOpen && bridge) {
     try {
-      await openLocalDir(initialOpen);
+      await openLocalDir(initialOpen, { skipHistory: true });
       if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
-        canvas.drillInto(state.pendingDrill);
+        state.restoringHistory = true;
+        try { canvas.drillInto(state.pendingDrill); } finally { state.restoringHistory = false; }
         state.pendingDrill = null;
         renderPalette();
         renderModuleTree();
         renderStudioInspector();
       }
+      recordNavHistory({ replace: true });
       return;
     } catch (err) {
       announce(`Could not open ${initialOpen}: ${err.message}`);
@@ -1179,14 +1278,17 @@ renderFeed();
     renderModuleTree();
     renderStudioInspector();
     updateTelemetry();
+    recordNavHistory({ replace: true });
   } else {
-    loadSample();
+    loadSample({ skipHistory: true });
     if (state.pendingDrill && canvas.graph.canDrillInto(state.pendingDrill)) {
-      canvas.drillInto(state.pendingDrill);
+      state.restoringHistory = true;
+      try { canvas.drillInto(state.pendingDrill); } finally { state.restoringHistory = false; }
       state.pendingDrill = null;
       renderPalette();
       renderModuleTree();
       renderStudioInspector();
     }
+    recordNavHistory({ replace: true });
   }
 })();

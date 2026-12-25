@@ -2503,6 +2503,7 @@ export class PrismaCanvas extends HTMLElement {
         <header class="topbar">
           <div class="topbar-left">
             <span class="lens-pill"><span class="lens-dot"></span>${this._esc(lens.name)}</span>
+            ${this._scopeId !== null ? `<button type="button" class="btn" data-action="zoom-up" title="Back to parent level (Esc / Browser Back)">← Back</button>` : ''}
             <nav class="breadcrumbs" aria-label="Hierarchy Breadcrumbs">${crumbsHtml}</nav>
             <span class="vpl-badge">L${scopeLevel} · ${this._esc(levelMeta.vplStyle)}</span>
           </div>
