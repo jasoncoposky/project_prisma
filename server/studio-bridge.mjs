@@ -444,20 +444,24 @@ export function createStudioBridgeServer({
 
   function proxyCdc(req, res) {
     const upstream = new URL(req.url, cdcRelayUrl);
+    const fwdHeaders = { ...req.headers, host: upstream.host, connection: 'close' };
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      delete fwdHeaders['content-length'];
+      delete fwdHeaders['transfer-encoding'];
+    }
     const proxyReq = http.request(
       upstream,
       {
         method: req.method,
-        headers: {
-          ...req.headers,
-          host: upstream.host,
-        },
+        agent: false,
+        headers: fwdHeaders,
       },
       (proxyRes) => {
         res.writeHead(proxyRes.statusCode || 200, {
           ...proxyRes.headers,
           'access-control-allow-origin': '*',
         });
+        res.flushHeaders?.();
         proxyRes.pipe(res);
       }
     );
@@ -469,7 +473,11 @@ export function createStudioBridgeServer({
       }
     });
     req.on('close', () => proxyReq.destroy());
-    req.pipe(proxyReq);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      proxyReq.end();
+    } else {
+      req.pipe(proxyReq);
+    }
   }
 
   const server = http.createServer(async (req, res) => {
