@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -123,7 +124,10 @@ test('studio bridge health, security boundary, new/discover/open/save/verify lif
     assert.equal(goodSave.data.ok, true);
     assert.ok(fs.readFileSync(path.join(wsDir, 'core.telos'), 'utf8').includes('fn:double_x'));
 
-    // 9. Live workspace watch SSE streams workspace_changed when external edit hits disk
+    // 9. Live workspace watch SSE rejects path traversal & streams workspace_changed on external disk edit
+    const watchEsc = await fetch(`${baseUrl}/api/workspace/watch?dir=/etc`);
+    assert.equal(watchEsc.status, 403);
+
     const ac = new AbortController();
     const watchRes = await fetch(`${baseUrl}/api/workspace/watch?dir=${encodeURIComponent(wsDir)}`, {
       signal: ac.signal,
@@ -177,6 +181,73 @@ test('studio bridge health, security boundary, new/discover/open/save/verify lif
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('studio bridge /api/cdc/stream proxies strict Connection: close SSE relay across repeated connects', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prisma-cdc-proxy-root-'));
+
+  // Strict mock upstream mimicking morphe_cdc_relay:
+  // - Rejects GET requests with transfer-encoding (the bug caused by req.pipe(proxyReq))
+  // - Responds with Connection: close and streams SSE frames
+  let upstreamHits = 0;
+  const mockRelay = http.createServer((req, res) => {
+    upstreamHits += 1;
+    if (req.method === 'GET' && req.headers['transfer-encoding']) {
+      res.socket.destroy();
+      return;
+    }
+    if (req.url && req.url.startsWith('/api/cdc/stream')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'close',
+      });
+      res.flushHeaders?.();
+      res.write(`id: ${upstreamHits}\nevent: kv_put\ndata: ${JSON.stringify({ relay_id: upstreamHits, op: 'kv_put', key: 'telos:z3:result:demo' })}\n\n`);
+      const t = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.write(`id: ${upstreamHits + 100}\nevent: node_put\ndata: ${JSON.stringify({ relay_id: upstreamHits + 100, op: 'node_put', key: 'mod:demo' })}\n\n`);
+          res.end();
+        }
+      }, 40);
+      req.on('close', () => clearTimeout(t));
+      return;
+    }
+    res.writeHead(404, { connection: 'close' });
+    res.end();
+  });
+
+  await new Promise((resolve) => mockRelay.listen(0, '127.0.0.1', resolve));
+  const relayPort = mockRelay.address().port;
+
+  const bridge = createStudioBridgeServer({
+    rootDir: tmpRoot,
+    staticDir: path.resolve(new URL('..', import.meta.url).pathname),
+    telosBin: TELOS_BIN,
+    cdcRelayUrl: `http://127.0.0.1:${relayPort}`,
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const bridgePort = bridge.address().port;
+  const baseUrl = `http://127.0.0.1:${bridgePort}`;
+
+  try {
+    // Run 3 consecutive SSE requests to verify no keep-alive socket reuse / 502 hangup
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const res = await fetch(`${baseUrl}/api/cdc/stream?prefix=graph.`);
+      assert.equal(res.status, 200, `Attempt ${attempt} must not fail with 502`);
+      assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+      const body = await res.text();
+      assert.ok(body.includes('event: kv_put'), `Attempt ${attempt} missing kv_put frame`);
+      assert.ok(body.includes('event: node_put'), `Attempt ${attempt} missing node_put frame`);
+    }
+    assert.equal(upstreamHits, 3);
+  } finally {
+    bridge.closeAllConnections?.();
+    mockRelay.closeAllConnections?.();
+    await new Promise((resolve) => bridge.close(resolve));
+    await new Promise((resolve) => mockRelay.close(resolve));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -32,12 +32,12 @@ const SKIP_SCAN_DIRS = new Set([
   '.git', '.telos_ws', 'node_modules', 'build', 'build-debug', 'build-ninja', 'tmp', 'dist', 'target',
 ]);
 
-function execFilePromise(cmd, args, { input = null, cwd = undefined, timeout = 60000 } = {}) {
+function execFilePromise(cmd, args, { input = null, cwd = undefined, timeout = 60000, env = undefined } = {}) {
   return new Promise((resolve) => {
     const child = execFile(
       cmd,
       args,
-      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, cwd, timeout },
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, cwd, timeout, env },
       (err, stdout, stderr) => {
         resolve({
           ok: !err,
@@ -203,6 +203,7 @@ export function createStudioBridgeServer({
   staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
   telosBin = process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos',
   cdcRelayUrl = process.env.PRISMA_CDC_RELAY || 'http://127.0.0.1:8090',
+  cdcPubEndpoint = process.env.TELOS_CDC_PUB_ENDPOINT || '',
 } = {}) {
   const realRoot = fs.realpathSync(path.resolve(rootDir));
   const realStatic = fs.realpathSync(path.resolve(staticDir));
@@ -664,8 +665,12 @@ export function createStudioBridgeServer({
         const safe = resolveSafePath(realRoot, body.dir);
         if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
 
+        const verifyEnv = cdcPubEndpoint
+          ? { ...process.env, TELOS_CDC_PUB_ENDPOINT: cdcPubEndpoint }
+          : process.env;
         const run = await execFilePromise(telosBin, ['ws', 'verify', '--dir', safe.resolved], {
           timeout: 120000,
+          env: verifyEnv,
         });
         const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
         if (!parsed) {
@@ -731,12 +736,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const rootDir = getArg('--root', path.resolve(process.cwd(), '..'));
   const telosBin = getArg('--telos-bin', process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos');
   const cdcRelayUrl = getArg('--cdc', process.env.PRISMA_CDC_RELAY || 'http://127.0.0.1:8090');
+  const cdcPubEndpoint = getArg('--cdc-pub', process.env.TELOS_CDC_PUB_ENDPOINT || '');
 
-  const server = createStudioBridgeServer({ rootDir, telosBin, cdcRelayUrl });
+  const server = createStudioBridgeServer({ rootDir, telosBin, cdcRelayUrl, cdcPubEndpoint });
   server.listen(port, host, () => {
     console.log(`Prisma Interactive Studio: http://${host}:${port}/demo/studio.html`);
     console.log(`  Workspace root: ${fs.realpathSync(path.resolve(rootDir))}`);
     console.log(`  Telos CLI:      ${telosBin}`);
     console.log(`  CDC Relay:      ${cdcRelayUrl}`);
+    if (cdcPubEndpoint) console.log(`  Telos CDC Pub:  ${cdcPubEndpoint}`);
   });
 }
