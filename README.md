@@ -12,7 +12,19 @@ Project Prisma lets **humans and AI agents** visually author, inspect, verify, a
 
 ## Interactive Studio Workbench (`demo/studio.html` + `server/studio-bridge.mjs`)
 
+> **Full User Documentation:** See **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** for the complete visual notation guide (badges, synthetic boundary stubs, wire colors, mouse/keyboard shortcuts, and top-down authoring walkthrough) or click **`? Legend`** inside Prisma Studio's top bar.
+
 Prisma Studio provides a full human-in-the-loop visual IDE backed directly by real `.telos` files on disk, the `telos` Z3 verifier/compiler CLI, and live MorpheKVG CDC event streams:
+
+### Visual Notation & Quick Controls
+- **Status & Visibility Badges**:
+  - **`LOADED`** — Parsed from `.telos` on disk; click **Verify Z3** (`Ctrl+Shift+V`) to prove (`VERIFIED` / `ERROR`). *(Note: **Verify Z3** is disabled in in-memory `Sample` mode; click **Open** (`Ctrl+O`) to open a real local workspace such as `morphe_telos`, `conveyor_telos`, or `telos_stdlib`.)*
+  - **`PUBLIC`** / **`PRIVATE`** — Telos visibility (`(vis public|private)`) on `struct`, `enum`, and `global` declarations.
+  - **`EXT`** (`JUMP ↗`) — Dashed cross-module boundary stub (incoming caller/type on left, outgoing callee on right); click to jump straight to that symbol in its home module.
+  - **`C-ABI Host (extern "C")`** (`C-ABI`) — Synthetic dashed left-edge stub wired to `(export_c true)` public library/binary entry points that have no internal Telos caller.
+- **Navigation & Editing**:
+  - **Left-drag** empty canvas to **pan** (default); **`Shift` + drag** or press **`V`** for marquee box select; **wheel** to zoom; **`F`** to fit; **`L`** to auto-layout.
+  - **Double-click** a card (or click **`Drill ↘`**) to drill `L0 → L1 → L2`; use **Browser Back/Forward**, the top-bar **`← Back`** button, breadcrumbs, or **`Esc`** to step back.
 
 ### Top-Down Authoring Across 3 Semantic Zoom Levels
 - **Level 0 (`boxes-and-lines` — Workspace Architecture)**: Create/rename/delete Telos modules (`telos.workspace.json`), wire `(import ...)` dependency edges directly port-to-port, toggle visibility/metadata, and arrange with multi-select, marquee box selection, snap-to-grid, and auto-layout.

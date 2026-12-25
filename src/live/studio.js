@@ -23,6 +23,8 @@ const closeWsBtn = document.getElementById('closeWsBtn');
 
 const cdcPopoverBtn = document.getElementById('cdcPopoverBtn');
 const cdcPopover = document.getElementById('cdcPopover');
+const legendPopoverBtn = document.getElementById('legendPopoverBtn');
+const legendPopover = document.getElementById('legendPopover');
 const sseUrlInput = document.getElementById('sseUrlInput');
 const connectBtn = document.getElementById('connectBtn');
 const pauseBtn = document.getElementById('pauseBtn');
@@ -161,7 +163,11 @@ function updateWorkspaceChrome() {
 
   saveWsBtn.disabled = !open;
   closeWsBtn.disabled = !open;
-  verifyWsBtn.disabled = !(session.mode === 'bridge-telos' && session.bridgeAvailable);
+  const canVerify = session.mode === 'bridge-telos' && session.bridgeAvailable;
+  verifyWsBtn.disabled = !canVerify;
+  verifyWsBtn.title = canVerify
+    ? 'Verify workspace with Z3 (telos ws verify · Ctrl+Shift+V)'
+    : 'Open or create a local Telos workspace (Ctrl+O) to run Z3 verification';
 
   if (workspaceRailTitleEl) {
     workspaceRailTitleEl.textContent = open ? `Outline · ${canvas.graph.title}` : 'Workspace outline';
@@ -906,14 +912,32 @@ tabLiveBtn.addEventListener('click', () => setRightTab('live'));
 
 cdcPopoverBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  if (legendPopover) {
+    legendPopover.hidden = true;
+    legendPopoverBtn?.setAttribute('aria-expanded', 'false');
+  }
   const nextHidden = !cdcPopover.hidden;
   cdcPopover.hidden = nextHidden;
   cdcPopoverBtn.setAttribute('aria-expanded', String(!nextHidden));
 });
+if (legendPopoverBtn && legendPopover) {
+  legendPopoverBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cdcPopover.hidden = true;
+    cdcPopoverBtn.setAttribute('aria-expanded', 'false');
+    const nextHidden = !legendPopover.hidden;
+    legendPopover.hidden = nextHidden;
+    legendPopoverBtn.setAttribute('aria-expanded', String(!nextHidden));
+  });
+}
 document.addEventListener('pointerdown', (e) => {
   if (!cdcPopover.hidden && !cdcPopover.contains(e.target) && !cdcPopoverBtn.contains(e.target)) {
     cdcPopover.hidden = true;
     cdcPopoverBtn.setAttribute('aria-expanded', 'false');
+  }
+  if (legendPopover && !legendPopover.hidden && !legendPopover.contains(e.target) && !legendPopoverBtn?.contains(e.target)) {
+    legendPopover.hidden = true;
+    legendPopoverBtn?.setAttribute('aria-expanded', 'false');
   }
 });
 

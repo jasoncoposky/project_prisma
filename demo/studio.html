@@ -51,6 +51,49 @@
 
         <div class="cdc-popover-anchor">
           <button
+            class="btn"
+            id="legendPopoverBtn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="legendPopover"
+            title="Visual Legend & Controls (?)"
+          >? Legend</button>
+
+          <div class="cdc-popover legend-popover" id="legendPopover" hidden>
+            <div class="cdc-pop-title">Visual Legend &amp; Controls</div>
+            <div class="legend-section">
+              <div class="legend-heading">Badges &amp; Boundary Stubs</div>
+              <dl class="legend-dl">
+                <dt><code>LOADED</code></dt><dd>Parsed from disk; run <strong>Verify Z3</strong> to prove.</dd>
+                <dt><code>VERIFIED</code></dt><dd>Passed Z3 + borrow + effect verification.</dd>
+                <dt><code>PUBLIC</code></dt><dd>Exported type/global importable by other modules.</dd>
+                <dt><code>EXT</code></dt><dd>Cross-module stub (click to <strong>JUMP ↗</strong> to home module).</dd>
+                <dt><code>C-ABI</code></dt><dd>Synthetic <strong>C-ABI Host</strong> caller for <code>export_c</code> entry points.</dd>
+              </dl>
+            </div>
+            <div class="legend-section">
+              <div class="legend-heading">Wires</div>
+              <div class="legend-wires">
+                <span><i class="lw lw-call"></i> CALLS</span>
+                <span><i class="lw lw-type"></i> TYPE</span>
+                <span><i class="lw lw-ext"></i> Cross-module</span>
+                <span><i class="lw lw-cabi"></i> C-ABI Export</span>
+              </div>
+            </div>
+            <div class="legend-section">
+              <div class="legend-heading">Controls</div>
+              <ul class="legend-keys">
+                <li><strong>Left-drag canvas</strong> Pan · <strong>Shift+drag / V</strong> Box select</li>
+                <li><strong>Double-click card</strong> Drill down · <strong>Browser Back / ← Back</strong> Return</li>
+                <li><strong>Ctrl+O</strong> Open local workspace (enables <strong>Verify Z3</strong>)</li>
+                <li><strong>Ctrl+S</strong> Save · <strong>Ctrl+K</strong> Quick add · <strong>F</strong> Fit · <strong>L</strong> Layout</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="cdc-popover-anchor">
+          <button
             class="connection-pill"
             id="cdcPopoverBtn"
             type="button"
