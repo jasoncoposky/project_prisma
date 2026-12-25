@@ -178,7 +178,9 @@ const STYLES = `
   }
 }
 
-.viewport.panning { cursor: grabbing; }
+.viewport.mode-pan { cursor: grab; }
+.viewport.mode-select { cursor: default; }
+.viewport.panning { cursor: grabbing; user-select: none; }
 
 .stage {
   position: absolute;
@@ -616,6 +618,44 @@ svg.edges-layer {
   border-radius: 4px;
   pointer-events: none;
   z-index: 25;
+}
+.empty-scope-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 12;
+}
+.empty-scope-card {
+  pointer-events: auto;
+  max-width: 420px;
+  padding: 20px 24px;
+  border-radius: 14px;
+  border: 1px dashed rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.84);
+  backdrop-filter: blur(8px);
+  text-align: center;
+  color: var(--prisma-text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+.empty-scope-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.empty-scope-sub {
+  font-size: 12px;
+  color: var(--prisma-muted);
+  line-height: 1.45;
+  margin-bottom: 14px;
+}
+.empty-scope-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
 }
 .wire-tooltip {
   position: absolute;
@@ -1109,7 +1149,7 @@ export class PrismaCanvas extends HTMLElement {
     this._selectedBlockId = null;
     this._pendingWire = null;
     this._wireDrag = null;
-    this._toolMode = 'select';
+    this._toolMode = 'pan';
     this._spaceDown = false;
     this._marqueeState = null;
     this._clipboard = null;
@@ -1763,8 +1803,11 @@ export class PrismaCanvas extends HTMLElement {
       } else if (this._marqueeState) {
         this._updateMarquee(e);
       } else if (this._panState) {
-        this._panX = this._panState.origPanX + (e.clientX - this._panState.startX);
-        this._panY = this._panState.origPanY + (e.clientY - this._panState.startY);
+        const dx = e.clientX - this._panState.startX;
+        const dy = e.clientY - this._panState.startY;
+        if (Math.hypot(dx, dy) > 3) this._panState.moved = true;
+        this._panX = this._panState.origPanX + dx;
+        this._panY = this._panState.origPanY + dy;
         this._applyTransform();
       }
     };
@@ -1790,8 +1833,17 @@ export class PrismaCanvas extends HTMLElement {
         this._finishMarquee();
       }
       if (this._panState) {
+        const wasClick = !this._panState.moved && this._panState.button === 0 && !this._panState.shiftKey;
         this._panState = null;
         this.shadowRoot?.querySelector('.viewport')?.classList.remove('panning');
+        if (wasClick && (this._selectedNodeIds.size > 0 || this._selectedEdgeId || this._pendingWire)) {
+          this._selectedNodeIds.clear();
+          this._selectedNodeId = null;
+          this._selectedEdgeId = null;
+          this._pendingWire = null;
+          this._render();
+          this._emitSelection();
+        }
       }
     };
     this._onKeyDown = (e) => {
@@ -2405,6 +2457,28 @@ export class PrismaCanvas extends HTMLElement {
       .concat(boundary.edges.map((e) => this._buildEdgeSvg(e, boundary.nodeMap)))
       .join('');
 
+    const emptyScopeHtml =
+      !isBlockly && this._scopeId !== null && scopeNodes.length === 0
+        ? (() => {
+            const cur = this._currentScopeNode();
+            const creatable = this._readonly ? [] : this._creatableKindsForCurrentScope().slice(0, 3);
+            const heading = cur ? `Empty ${cur.kind}: ${cur.title}` : 'Empty scope';
+            const sub = this._readonly
+              ? 'This scope currently contains no child nodes.'
+              : 'Drag a node from the left palette, double-click the canvas, or add one below.';
+            return `<div class="empty-scope-overlay">
+              <div class="empty-scope-card">
+                <div class="empty-scope-title">${this._esc(heading)}</div>
+                <div class="empty-scope-sub">${this._esc(sub)}</div>
+                <div class="empty-scope-actions">
+                  ${creatable.map((k) => `<button type="button" class="btn btn-primary" data-empty-add-kind="${this._esc(k.kind)}">+ ${this._esc(k.label)}</button>`).join('')}
+                  <button type="button" class="btn" data-empty-up="1">← Back Up</button>
+                </div>
+              </div>
+            </div>`;
+          })()
+        : '';
+
     const viewportContent = isBlockly
       ? this._renderBlocklyView(this._currentScopeNode(), lens)
       : `
@@ -2418,7 +2492,8 @@ export class PrismaCanvas extends HTMLElement {
             <g class="edges-group">${edgesHtml}</g>
           </svg>
           <div class="nodes-layer">${nodesHtml}${stubsHtml}</div>
-        </div>`;
+        </div>
+        ${emptyScopeHtml}`;
 
     const shellClass = this._inspectorOpen ? 'shell mobile-inspector-open' : 'shell inspector-closed';
 
@@ -2435,8 +2510,8 @@ export class PrismaCanvas extends HTMLElement {
             ${
               !this._readonly && !isBlockly
                 ? `<div class="tool-seg" role="group" aria-label="Canvas mode">
-                     <button type="button" class="${this._toolMode === 'select' ? 'active' : ''}" data-action="mode-select" title="Select / Marquee (V)">Select</button>
-                     <button type="button" class="${this._toolMode === 'pan' ? 'active' : ''}" data-action="mode-pan" title="Pan Canvas (H)">Pan</button>
+                     <button type="button" class="${this._toolMode === 'pan' ? 'active' : ''}" data-action="mode-pan" title="Pan Canvas (H) — Shift+drag for box select">Pan</button>
+                     <button type="button" class="${this._toolMode === 'select' ? 'active' : ''}" data-action="mode-select" title="Box Select / Marquee (V)">Select</button>
                    </div>
                    <button class="btn btn-primary" data-action="quick-add" title="Add node (Ctrl+K)">+ Add</button>`
                 : ''
@@ -2449,7 +2524,7 @@ export class PrismaCanvas extends HTMLElement {
           </div>
         </header>
 
-        <main class="viewport" tabindex="0">
+        <main class="viewport${!isBlockly ? (this._toolMode === 'pan' ? ' mode-pan' : ' mode-select') : ''}" tabindex="0">
           ${viewportContent}
         </main>
 
@@ -2565,6 +2640,20 @@ export class PrismaCanvas extends HTMLElement {
         onDeleteSelection: () => this.deleteSelection(),
       });
     }
+
+    root.querySelectorAll('[data-empty-add-kind]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kind = btn.getAttribute('data-empty-add-kind');
+        if (kind) this.addNodeOfKind(kind, { x: 120, y: 100 });
+      });
+    });
+    root.querySelectorAll('[data-empty-up]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.zoomUp();
+      });
+    });
 
     root.querySelectorAll('[data-drill-btn]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -2753,12 +2842,21 @@ export class PrismaCanvas extends HTMLElement {
 
     if (vp && !this._isBlocklyScope()) {
       vp.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-hit]')) return;
+        if (e.target.closest('.node-card') || e.target.closest('.prisma-float-menu') || e.target.closest('[data-edge-hit]') || e.target.closest('.empty-scope-card')) return;
         closeFloatingMenus(root);
 
-        const wantPan = e.button === 1 || this._spaceDown || (this._toolMode === 'pan' && !e.shiftKey);
+        const wantPan = e.button === 1 || this._spaceDown || (e.button === 0 && this._toolMode === 'pan' && !e.shiftKey);
         if (wantPan) {
-          this._panState = { startX: e.clientX, startY: e.clientY, origPanX: this._panX, origPanY: this._panY };
+          e.preventDefault();
+          this._panState = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origPanX: this._panX,
+            origPanY: this._panY,
+            moved: false,
+            button: e.button,
+            shiftKey: e.shiftKey,
+          };
           vp.classList.add('panning');
           return;
         }
