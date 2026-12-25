@@ -122,7 +122,60 @@ test('studio bridge health, security boundary, new/discover/open/save/verify lif
     assert.equal(goodSave.status, 200);
     assert.equal(goodSave.data.ok, true);
     assert.ok(fs.readFileSync(path.join(wsDir, 'core.telos'), 'utf8').includes('fn:double_x'));
+
+    // 9. Live workspace watch SSE streams workspace_changed when external edit hits disk
+    const ac = new AbortController();
+    const watchRes = await fetch(`${baseUrl}/api/workspace/watch?dir=${encodeURIComponent(wsDir)}`, {
+      signal: ac.signal,
+    });
+    assert.equal(watchRes.status, 200);
+    const reader = watchRes.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    const readNextEvent = async (expectedEvent) => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const sep = sseBuf.indexOf('\n\n');
+        if (sep >= 0) {
+          const frame = sseBuf.slice(0, sep);
+          sseBuf = sseBuf.slice(sep + 2);
+          const evLine = frame.split('\n').find((l) => l.startsWith('event: '));
+          const dataLine = frame.split('\n').find((l) => l.startsWith('data: '));
+          if (evLine && dataLine && evLine.slice(7).trim() === expectedEvent) {
+            return JSON.parse(dataLine.slice(6));
+          }
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+      }
+      throw new Error(`Timed out waiting for SSE event ${expectedEvent}`);
+    };
+
+    const readyEv = await readNextEvent('ready');
+    assert.equal(readyEv.ok, true);
+
+    // Simulate external agent adding a second module on disk
+    const mod2Path = path.join(wsDir, 'extra.telos');
+    fs.writeFileSync(
+      mod2Path,
+      `(module "extra"\n  (ir_version 10)\n  (fn "fn:inc" (name "inc") (export_c false) (vis public)\n    (params (x i64))\n    (ret i64)\n    (effects pure)\n    (requires (gte (var x) (i64 -100)) (lte (var x) (i64 100)))\n    (ensures)\n    (body (ret (add (var x) (i64 1))))))\n`
+    );
+    const nextManifest = {
+      ...opened.data.workspace.manifest,
+      modules: [...opened.data.workspace.manifest.modules, { name: 'extra', path: 'extra.telos' }],
+    };
+    fs.writeFileSync(path.join(wsDir, 'telos.workspace.json'), JSON.stringify(nextManifest, null, 2) + '\n');
+
+    const changedEv = await readNextEvent('workspace_changed');
+    assert.equal(changedEv.ok, true);
+    assert.equal(changedEv.workspace.modules.length, 2);
+    assert.ok(changedEv.workspace.modules.some((m) => m.name === 'extra'));
+    ac.abort();
+    await reader.cancel().catch(() => {});
   } finally {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

@@ -5,6 +5,7 @@ import {
   PrismaCdcClient,
   createSwarmReplayEvents,
   WorkspaceSession,
+  telosWorkspaceToPrismaGraph,
   BLOCK_PALETTE,
   renderInspectorHtml,
   wireInspectorEvents,
@@ -14,6 +15,7 @@ const canvas = document.getElementById('studioCanvas');
 const lensSelect = document.getElementById('lensSelect');
 const workspaceNameBadge = document.getElementById('workspaceNameBadge');
 const workspaceModeTag = document.getElementById('workspaceModeTag');
+const wsWatchBadge = document.getElementById('wsWatchBadge');
 const dirtyBadge = document.getElementById('dirtyBadge');
 const newWsBtn = document.getElementById('newWsBtn');
 const openWsBtn = document.getElementById('openWsBtn');
@@ -122,6 +124,9 @@ const state = {
   lastAnnounce: '',
   pendingDrill: null,
   activeRightTab: 'inspector',
+  wsWatchSource: null,
+  wsWatchDir: '',
+  suppressWatchUntil: 0,
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -581,11 +586,126 @@ function applyLoadedGraph(graph) {
   updateTelemetry();
 }
 
+function stopWorkspaceWatch() {
+  if (state.wsWatchSource) {
+    try { state.wsWatchSource.close(); } catch {}
+    state.wsWatchSource = null;
+  }
+  state.wsWatchDir = '';
+  if (wsWatchBadge) {
+    wsWatchBadge.hidden = true;
+    wsWatchBadge.textContent = '● Live';
+  }
+}
+
+function startWorkspaceWatch(dir) {
+  stopWorkspaceWatch();
+  if (!dir || !session.bridgeAvailable || typeof EventSource === 'undefined') return;
+  const watchUrl = `${session.apiBase}/api/workspace/watch?dir=${encodeURIComponent(dir)}`;
+  const es = new EventSource(watchUrl);
+  state.wsWatchSource = es;
+  state.wsWatchDir = dir;
+
+  es.addEventListener('ready', () => {
+    if (state.wsWatchSource !== es) return;
+    if (wsWatchBadge) {
+      wsWatchBadge.hidden = false;
+      wsWatchBadge.textContent = '● Live';
+    }
+  });
+
+  es.addEventListener('workspace_changed', (ev) => {
+    if (state.wsWatchSource !== es) return;
+    if (Date.now() < state.suppressWatchUntil) return;
+    let data;
+    try {
+      data = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    if (!data?.ok || !data.workspace) return;
+    if (session.mode !== 'bridge-telos' || session.dir !== data.dir) return;
+
+    if (session.isDirty(canvas.graph)) {
+      renderDiagnostics('External disk changes detected while you have unsaved edits. Save or re-open to sync.', 'err');
+      announce('External changes detected on disk (unsaved local edits preserved)');
+      return;
+    }
+
+    const prevRootIds = new Set(canvas.graph.getChildren(null).map((n) => n.id));
+    const prevScope = canvas.scopeId;
+    const nextGraph = telosWorkspaceToPrismaGraph(data.workspace);
+    const addedRootIds = nextGraph
+      .getChildren(null)
+      .filter((n) => !prevRootIds.has(n.id))
+      .map((n) => n.id);
+
+    session.name = nextGraph.title;
+    canvas.setGraph(nextGraph);
+    session.markSaved(canvas.graph);
+
+    if (prevScope && canvas.graph.canDrillInto(prevScope)) {
+      state.restoringHistory = true;
+      try {
+        canvas.drillInto(prevScope);
+      } finally {
+        state.restoringHistory = false;
+      }
+    }
+    for (const id of addedRootIds) {
+      canvas.highlightNode(id, 2600);
+    }
+
+    const rootCount = canvas.graph.getChildren(null).length;
+    const summary = `Synced ${nextGraph.title} from disk (${rootCount} module${rootCount === 1 ? '' : 's'}${addedRootIds.length ? `, +${addedRootIds.length} new` : ''})`;
+    state.events.push({
+      seq: (state.lastSeq ?? 0) + 1,
+      op: 'ws_sync',
+      topic: `workspace.disk.${nextGraph.title}`,
+      payload: {
+        summary,
+        dir: data.dir,
+        modules: (data.workspace.modules || []).map((m) => m.name),
+        addedModules: addedRootIds,
+      },
+    });
+    if (state.events.length > 250) state.events.shift();
+    state.selectedEventIdx = state.events.length - 1;
+    state.lastSeq = (state.lastSeq ?? 0) + 1;
+
+    renderPalette();
+    renderModuleTree();
+    renderStudioInspector();
+    renderFeed();
+    renderDiagnostics(`${summary}. Click Verify Z3 to prove.`, 'ok');
+    updateTelemetry();
+    announce(summary);
+  });
+
+  es.addEventListener('workspace_error', (ev) => {
+    if (state.wsWatchSource !== es) return;
+    try {
+      const data = JSON.parse(ev.data);
+      if (data?.error) {
+        announce(`Waiting for valid Telos edit on disk: ${data.error}`);
+      }
+    } catch {}
+  });
+
+  es.onerror = () => {
+    if (state.wsWatchSource !== es) return;
+    if (wsWatchBadge && !wsWatchBadge.hidden) {
+      wsWatchBadge.textContent = '◌ Syncing…';
+    }
+  };
+}
+
 async function openLocalDir(dir, { skipHistory = false } = {}) {
   try {
     const { graph } = await session.openLocalWorkspace(dir);
     state.showingSample = false;
     applyLoadedGraph(graph);
+    startWorkspaceWatch(session.dir);
     if (!skipHistory) recordNavHistory();
     announce(`Opened local Telos workspace: ${graph.title}`);
     return true;
@@ -598,6 +718,7 @@ async function openLocalDir(dir, { skipHistory = false } = {}) {
 async function handleSaveWorkspace() {
   if (!session.isOpen()) return false;
   announce('Saving workspace…');
+  state.suppressWatchUntil = Date.now() + 1500;
   try {
     const res = await session.saveWorkspace(canvas.graph);
     if (!res.ok) {
@@ -678,6 +799,7 @@ async function handleCloseWorkspace({ skipDirty = false, skipHistory = false } =
   if (!session.isOpen()) return;
   if (!skipDirty && !(await confirmIfDirty('close the workspace'))) return;
   stopSimulation();
+  stopWorkspaceWatch();
   cdcClient.disconnect();
   session.closeWorkspace();
   state.showingSample = false;
@@ -960,8 +1082,10 @@ newWsForm.addEventListener('submit', async (e) => {
       });
       state.showingSample = false;
       applyLoadedGraph(graph);
+      startWorkspaceWatch(session.dir);
       announce(`Created local Telos workspace: ${name}`);
     } else {
+      stopWorkspaceWatch();
       const { graph } = session.createStandaloneWorkspace({ name, lens });
       state.showingSample = false;
       applyLoadedGraph(graph);
@@ -993,6 +1117,7 @@ openWsPathBtn.addEventListener('click', async () => {
 const handleOpenBrowserJson = async () => {
   try {
     const { graph, filename } = await session.openBrowserFile();
+    stopWorkspaceWatch();
     state.showingSample = false;
     applyLoadedGraph(graph);
     if (openWsDialog.open) openWsDialog.close();
@@ -1010,6 +1135,7 @@ closeWsBtn.addEventListener('click', () => handleCloseWorkspace());
 
 const loadSample = ({ skipHistory = false } = {}) => {
   stopSimulation();
+  stopWorkspaceWatch();
   cdcClient.disconnect();
   const ds = SAMPLE_DATASETS[lensSelect.value] || SAMPLE_DATASETS['telos-workspace'];
   session.mode = 'sample';

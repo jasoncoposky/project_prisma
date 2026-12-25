@@ -243,6 +243,205 @@ export function createStudioBridgeServer({
     };
   }
 
+  const activeWatchers = new Set();
+
+  function snapshotWorkspaceFiles(wsDir) {
+    const entries = [];
+    const watchDirs = new Set([wsDir]);
+    const manifestPath = path.join(wsDir, 'telos.workspace.json');
+    const seenFiles = new Set();
+
+    const recordFile = (absPath) => {
+      if (seenFiles.has(absPath)) return;
+      seenFiles.add(absPath);
+      try {
+        const st = fs.statSync(absPath);
+        if (st.isFile()) {
+          entries.push(`${path.relative(wsDir, absPath)}:${Math.trunc(st.mtimeMs)}:${st.size}`);
+        }
+      } catch {
+        // file removed or mid-rename
+      }
+    };
+
+    if (fs.existsSync(manifestPath)) {
+      recordFile(manifestPath);
+      try {
+        const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        for (const mod of m.modules || []) {
+          if (!mod || typeof mod.path !== 'string') continue;
+          const modCheck = resolveSafePath(wsDir, mod.path, { allowMissing: true });
+          if (modCheck.ok) {
+            const parentDir = path.dirname(modCheck.resolved);
+            if (fs.existsSync(parentDir)) watchDirs.add(parentDir);
+            recordFile(modCheck.resolved);
+          }
+        }
+      } catch {
+        // manifest may be mid-write; mtime/size change still captured above
+      }
+    }
+
+    const modulesDir = path.join(wsDir, 'modules');
+    if (fs.existsSync(modulesDir)) {
+      watchDirs.add(modulesDir);
+    }
+
+    for (const dir of watchDirs) {
+      try {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (ent.isFile() && ent.name.endsWith('.telos')) {
+            recordFile(path.join(dir, ent.name));
+          }
+        }
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+
+    entries.sort();
+    return { fingerprint: entries.join('\n'), watchDirs };
+  }
+
+  function handleWorkspaceWatch(req, res, wsDir) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'access-control-allow-origin': '*',
+    });
+    res.flushHeaders?.();
+
+    let closed = false;
+    let debounceTimer = null;
+    let inFlight = false;
+    let rerunRequested = false;
+    const dirWatchers = new Map();
+
+    const sendEvent = (eventName, payload) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    let lastSnap = snapshotWorkspaceFiles(wsDir);
+    sendEvent('ready', { ok: true, dir: wsDir, fingerprint: lastSnap.fingerprint });
+
+    const syncFsWatchers = (watchDirs) => {
+      for (const [dir, w] of dirWatchers.entries()) {
+        if (!watchDirs.has(dir)) {
+          try { w.close(); } catch {}
+          dirWatchers.delete(dir);
+        }
+      }
+      for (const dir of watchDirs) {
+        if (dirWatchers.has(dir) || !fs.existsSync(dir)) continue;
+        try {
+          const watcher = fs.watch(dir, { persistent: false }, (_evType, filename) => {
+            if (filename && String(filename).startsWith('.')) return;
+            scheduleCheck();
+          });
+          watcher.on('error', () => {
+            try { watcher.close(); } catch {}
+            dirWatchers.delete(dir);
+          });
+          dirWatchers.set(dir, watcher);
+        } catch {
+          // fallback polling interval still covers this directory
+        }
+      }
+    };
+
+    const runCheck = async () => {
+      if (closed) return;
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      const nextSnap = snapshotWorkspaceFiles(wsDir);
+      syncFsWatchers(nextSnap.watchDirs);
+      if (nextSnap.fingerprint === lastSnap.fingerprint) return;
+
+      inFlight = true;
+      lastSnap = nextSnap;
+      try {
+        const result = await openWorkspace(wsDir);
+        if (closed) return;
+        if (result.ok) {
+          sendEvent('workspace_changed', {
+            ok: true,
+            dir: wsDir,
+            fingerprint: nextSnap.fingerprint,
+            updatedAt: Date.now(),
+            workspace: result.workspace,
+          });
+        } else {
+          sendEvent('workspace_error', {
+            ok: false,
+            dir: wsDir,
+            fingerprint: nextSnap.fingerprint,
+            error: result.error,
+          });
+        }
+      } catch (err) {
+        if (!closed) {
+          sendEvent('workspace_error', {
+            ok: false,
+            dir: wsDir,
+            error: err.message,
+          });
+        }
+      } finally {
+        inFlight = false;
+        if (rerunRequested && !closed) {
+          rerunRequested = false;
+          scheduleCheck();
+        }
+      }
+    };
+
+    const scheduleCheck = () => {
+      if (closed) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        runCheck();
+      }, 180);
+    };
+
+    syncFsWatchers(lastSnap.watchDirs);
+    const pollTimer = setInterval(() => {
+      const nextSnap = snapshotWorkspaceFiles(wsDir);
+      syncFsWatchers(nextSnap.watchDirs);
+      if (nextSnap.fingerprint !== lastSnap.fingerprint) {
+        scheduleCheck();
+      }
+    }, 1000);
+    const pingTimer = setInterval(() => {
+      if (!closed && !res.writableEnded) res.write(': ping\n\n');
+    }, 20000);
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearInterval(pollTimer);
+      clearInterval(pingTimer);
+      for (const w of dirWatchers.values()) {
+        try { w.close(); } catch {}
+      }
+      dirWatchers.clear();
+      activeWatchers.delete(cleanup);
+      if (!res.writableEnded) {
+        try { res.end(); } catch {}
+      }
+    };
+
+    activeWatchers.add(cleanup);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  }
+
   function proxyCdc(req, res) {
     const upstream = new URL(req.url, cdcRelayUrl);
     const proxyReq = http.request(
@@ -273,7 +472,7 @@ export function createStudioBridgeServer({
     req.pipe(proxyReq);
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const pathname = urlObj.pathname;
 
@@ -311,6 +510,15 @@ export function createStudioBridgeServer({
       const maxDepth = Math.min(5, Math.max(1, Number.parseInt(urlObj.searchParams.get('maxDepth') || '3', 10) || 3));
       const workspaces = discoverWorkspaces(realRoot, maxDepth);
       sendJson(res, 200, { ok: true, rootDir: realRoot, workspaces });
+      return;
+    }
+
+    // Watch local workspace directory for live SSE auto-reload
+    if (req.method === 'GET' && pathname === '/api/workspace/watch') {
+      const dirParam = urlObj.searchParams.get('dir') || '';
+      const safe = resolveSafePath(realRoot, dirParam);
+      if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+      handleWorkspaceWatch(req, res, safe.resolved);
       return;
     }
 
@@ -495,6 +703,12 @@ export function createStudioBridgeServer({
 
     sendJson(res, 405, { ok: false, error: 'Method not allowed' });
   });
+
+  server.on('close', () => {
+    for (const cleanup of Array.from(activeWatchers)) cleanup();
+  });
+
+  return server;
 }
 
 // CLI entrypoint
