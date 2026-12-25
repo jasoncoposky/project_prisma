@@ -163,10 +163,25 @@ function formatBlockSummaryPills(b) {
     `<button type="button" class="blk-pill ${cls}" data-inline-edit="${esc(fieldKey)}" data-block-id="${esc(b.id)}" title="Click to edit ${esc(fieldKey)}">${esc(text)}</button>`;
 
   switch (op) {
-    case 'LET':
-      return `${pill('name', f.name || 'v', 'pill-ident')}<span class="blk-sep">:</span>${pill('type', f.type || 'i64', 'pill-type')}<span class="blk-sep">=</span>${pill('init', f.init || '(i64 0)', 'pill-expr')}`;
-    case 'SET':
-      return `${pill('name', f.name || 'x', 'pill-ident')}<span class="blk-sep">=</span>${pill('value', f.value || '(i64 0)', 'pill-expr')}`;
+    case 'LET': {
+      let name = f.name;
+      let type = f.type;
+      let init = f.init;
+      if (!name && b.args?.[0]) {
+        const m = String(b.args[0]).match(/^\s*([^:\s]+)\s*:\s*(.+?)\s*$/);
+        if (m) { name = m[1]; type = type || m[2]; }
+        else name = String(b.args[0]).trim();
+      }
+      if (!init && b.args?.[1]) {
+        init = String(b.args[1]).replace(/^\s*=\s*/, '').trim();
+      }
+      return `${pill('name', name || 'v', 'pill-ident')}<span class="blk-sep">:</span>${pill('type', type || 'i64', 'pill-type')}<span class="blk-sep">=</span>${pill('init', init || '(i64 0)', 'pill-expr')}`;
+    }
+    case 'SET': {
+      const name = f.name || (b.args?.[0] ? String(b.args[0]).trim() : 'x');
+      const val = f.value || (b.args?.[1] ? String(b.args[1]).replace(/^\s*=\s*/, '').trim() : '(i64 0)');
+      return `${pill('name', name, 'pill-ident')}<span class="blk-sep">=</span>${pill('value', val, 'pill-expr')}`;
+    }
     case 'IF':
       return pill('cond', f.cond || b.args?.[0] || '(bool true)', 'pill-cond');
     case 'WHILE': {
@@ -178,6 +193,7 @@ function formatBlockSummaryPills(b) {
     case 'MATCH':
       return pill('scrutinee', f.scrutinee || b.args?.[0] || '(var x)', 'pill-cond');
     case 'RETURN':
+    case 'RET':
       return pill('value', f.value || b.args?.[0] || 'void', 'pill-expr');
     case 'CALL':
       return pill('expr', f.expr || b.args?.[0] || '(call "fn:noop")', 'pill-expr');
