@@ -244,6 +244,65 @@ svg.edges-layer {
   stroke-dasharray: 6 4;
 }
 
+.edge-path.edge-deployed {
+  stroke: #6366f1;
+  stroke-width: 2.2;
+}
+
+.edge-path.edge-pep-pre {
+  stroke: #a855f7;
+  stroke-width: 2.4;
+}
+
+.edge-path.edge-pep-post {
+  stroke: #06b6d4;
+  stroke-width: 2.4;
+}
+
+.edge-path.edge-pep-except {
+  stroke: #f59e0b;
+  stroke-width: 2.4;
+  stroke-dasharray: 5 3;
+}
+
+.edge-path.edge-pep-finally {
+  stroke: #10b981;
+  stroke-width: 2.4;
+}
+
+.pep-port-list {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  position: absolute;
+  top: 38px;
+  right: 12px;
+  bottom: 10px;
+  pointer-events: none;
+}
+
+.pep-port-tag {
+  font-family: var(--prisma-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  text-align: right;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--pep-port-c, rgba(148, 163, 184, 0.35));
+  color: var(--pep-port-c, #e2e8f0);
+}
+
+.port.pep-port {
+  border-color: var(--pep-port-c, #f59e0b);
+  background: color-mix(in srgb, var(--pep-port-c, #f59e0b) 28%, #0b0f19);
+}
+
+.node-card.unattached-rule {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
 .node-card.boundary-stub {
   background: linear-gradient(180deg, rgba(15, 23, 42, 0.86), rgba(11, 15, 25, 0.86));
   border-style: dashed;
@@ -281,6 +340,31 @@ svg.edges-layer {
 .edge-label-bg.edge-shadow {
   fill: rgba(120, 53, 15, 0.92);
   stroke: #f59e0b;
+}
+
+.edge-label-bg.edge-deployed {
+  fill: rgba(49, 46, 129, 0.9);
+  stroke: #6366f1;
+}
+
+.edge-label-bg.edge-pep-pre {
+  fill: rgba(88, 28, 135, 0.9);
+  stroke: #a855f7;
+}
+
+.edge-label-bg.edge-pep-post {
+  fill: rgba(22, 78, 99, 0.9);
+  stroke: #06b6d4;
+}
+
+.edge-label-bg.edge-pep-except {
+  fill: rgba(120, 53, 15, 0.9);
+  stroke: #f59e0b;
+}
+
+.edge-label-bg.edge-pep-finally {
+  fill: rgba(6, 78, 59, 0.9);
+  stroke: #10b981;
 }
 
 .edge-label-text {
@@ -1417,7 +1501,22 @@ export class PrismaCanvas extends HTMLElement {
     }
     if (this._selectedEdgeId) {
       const eid = this._selectedEdgeId;
+      const edgeObj = this._graph.edges.get(eid);
+      const srcObj = edgeObj ? this._graph.getNode(edgeObj.source) : null;
+      const dstObj = edgeObj ? this._graph.getNode(edgeObj.target) : null;
       if (this._graph.removeEdge(eid)) {
+        if (
+          this._graph.lens === 'lithos-pep' &&
+          srcObj?.kind === 'operation_pep' &&
+          dstObj &&
+          (dstObj.kind === 'rule' || dstObj.kind === 'obligation')
+        ) {
+          this._graph.updateNode(
+            dstObj.id,
+            { status: 'UNATTACHED', props: { attached: false } },
+            { recordHistory: false }
+          );
+        }
         this._selectedEdgeId = null;
         this._render();
         this._emitSelection();
@@ -1548,6 +1647,35 @@ export class PrismaCanvas extends HTMLElement {
       if (this._graph.lens === 'lithos-pep' && src?.kind === 'policy_set' && dst?.kind === 'policy_group') {
         kind = 'enforcing';
         label = 'ENFORCING';
+      } else if (this._graph.lens === 'lithos-pep' && src?.kind === 'policy_group' && dst?.kind === 'server') {
+        kind = 'deployed';
+        label = 'deployed';
+      } else if (
+        this._graph.lens === 'lithos-pep' &&
+        src?.kind === 'operation_pep' &&
+        (dst?.kind === 'rule' || dst?.kind === 'obligation')
+      ) {
+        const op = src.props?.op || 'Open';
+        const phase = ['Pre', 'Post', 'Except', 'Finally'].includes(srcPortId) ? srcPortId : 'Pre';
+        // Detach any prior Operation PEP edge into this rule so a Policy attaches to one (op, phase)
+        for (const existing of Array.from(this._graph.edges.values())) {
+          const exSrc = this._graph.getNode(existing.source);
+          if (existing.target === dstNodeId && exSrc?.kind === 'operation_pep') {
+            this._graph.removeEdge(existing.id, { recordHistory: false });
+          }
+        }
+        const prio = dst.props?.priority ?? 100;
+        this._graph.updateNode(
+          dstNodeId,
+          {
+            status: phase === 'Finally' ? 'ACTIVE' : 'ENFORCE',
+            badges: [op, phase, `P${prio}`],
+            props: { op, phase, attached: true },
+          },
+          { recordHistory: false }
+        );
+        kind = `pep-${phase.toLowerCase()}`;
+        label = `${phase} · P${prio}`;
       } else if (this._graph.lens === 'lithos-pep' && lvl === 1) {
         kind = 'flow';
         label = 'next';
@@ -1726,9 +1854,17 @@ export class PrismaCanvas extends HTMLElement {
     if (nodeId === null) {
       this._scopeId = null;
     } else {
-      const node = this._graph.getNode(nodeId);
-      if (!node || !this._graph.canDrillInto(nodeId)) return false;
-      this._scopeId = nodeId;
+      let targetId = nodeId;
+      let node = this._graph.getNode(targetId);
+      if (node?.kind === 'effective_rule' && node.props?.sourceRuleNodeId) {
+        const realNode = this._graph.getNode(node.props.sourceRuleNodeId);
+        if (realNode) {
+          targetId = realNode.id;
+          node = realNode;
+        }
+      }
+      if (!node || !this._graph.canDrillInto(targetId)) return false;
+      this._scopeId = targetId;
     }
     this._selectedNodeId = null;
     this._selectedNodeIds.clear();
@@ -2127,6 +2263,10 @@ export class PrismaCanvas extends HTMLElement {
     const list = dir === 'in' ? node.inputs : node.outputs;
     const idx = Math.max(0, list.findIndex((p) => p.id === portId));
     const count = Math.max(1, list.length);
+    if (node.kind === 'operation_pep' && dir === 'out') {
+      const y = node.y + Math.round(44 + ((idx + 0.5) / count) * (node.height - 54));
+      return { x: node.x + node.width, y };
+    }
     const yFrac = (idx + 1) / (count + 1);
     return {
       x: dir === 'in' ? node.x : node.x + node.width,
@@ -2328,11 +2468,21 @@ export class PrismaCanvas extends HTMLElement {
             ? ' edge-enforcing'
             : edge.kind === 'shadow'
               ? ' edge-shadow'
-              : edge.kind === 'type_ref'
-                ? ' edge-type'
-                : edge.kind === 'call'
-                  ? ' edge-call'
-                  : '';
+              : edge.kind === 'deployed'
+                ? ' edge-deployed'
+                : edge.kind === 'pep-pre'
+                  ? ' edge-pep-pre'
+                  : edge.kind === 'pep-post'
+                    ? ' edge-pep-post'
+                    : edge.kind === 'pep-except'
+                      ? ' edge-pep-except'
+                      : edge.kind === 'pep-finally'
+                        ? ' edge-pep-finally'
+                        : edge.kind === 'type_ref'
+                          ? ' edge-type'
+                          : edge.kind === 'call'
+                            ? ' edge-call'
+                            : '';
     const labelW = Math.max(44, edge.label.length * 7 + 16);
     const labelSvg = edge.label
       ? `<g class="edge-label-group" data-edge-label="${this._esc(edge.id)}">
@@ -2425,14 +2575,23 @@ export class PrismaCanvas extends HTMLElement {
     const diagNodeIds = new Set(
       (this._diagnostics || []).map((d) => d.nodeId || '').filter(Boolean)
     );
+    const pepPhaseColors = {
+      Pre: '#a855f7',
+      Post: '#06b6d4',
+      Except: '#f59e0b',
+      Finally: '#10b981',
+    };
     const nodesHtml = scopeNodes
       .map((n) => {
         const kindMeta = lens.nodeKinds[n.kind] || { color: lens.accent, icon: '◆' };
         const sel = this._selectedNodeIds.has(n.id) ? ' selected' : '';
         const liveCls = this._highlightedNodes.has(n.id) ? ' cdc-live' : '';
         const diagCls = diagNodeNames.has(n.title) || diagNodeIds.has(n.id) ? ' has-diag' : '';
+        const unattachedCls =
+          (n.kind === 'rule' || n.kind === 'obligation') && n.props?.attached === false ? ' unattached-rule' : '';
         const statusTone = n.status === 'proving' ? ' tone-proving' : '';
         const drillable = this._graph.canDrillInto(n.id);
+        const isOpPep = n.kind === 'operation_pep';
         const inPorts = n.inputs
           .map((p, idx) => {
             const topPct = ((idx + 1) / (n.inputs.length + 1)) * 100;
@@ -2441,21 +2600,33 @@ export class PrismaCanvas extends HTMLElement {
           .join('');
         const outPorts = n.outputs
           .map((p, idx) => {
-            const topPct = ((idx + 1) / (n.outputs.length + 1)) * 100;
+            const topStyle = isOpPep
+              ? `top:${Math.round(44 + ((idx + 0.5) / Math.max(1, n.outputs.length)) * (n.height - 54) - 6)}px`
+              : `top:calc(${((idx + 1) / (n.outputs.length + 1)) * 100}% - 6px)`;
             const wiring =
               this._pendingWire &&
               this._pendingWire.nodeId === n.id &&
               this._pendingWire.portId === p.id
                 ? ' wiring'
                 : '';
-            return `<span class="port port-out${wiring}" title="out: ${this._esc(p.label)} (${this._esc(p.dataType)})" data-port-dir="out" data-port-node="${this._esc(n.id)}" data-port-id="${this._esc(p.id)}" style="top:calc(${topPct}% - 6px)"></span>`;
+            const pepCls = isOpPep ? ' pep-port' : '';
+            const pepColorStyle = isOpPep && pepPhaseColors[p.id] ? `;--pep-port-c:${pepPhaseColors[p.id]}` : '';
+            return `<span class="port port-out${wiring}${pepCls}" title="out: ${this._esc(p.label)} (${this._esc(p.dataType)})" data-port-dir="out" data-port-node="${this._esc(n.id)}" data-port-id="${this._esc(p.id)}" style="${topStyle}${pepColorStyle}"></span>`;
           })
           .join('');
+        const pepPortLabelsHtml = isOpPep
+          ? `<div class="pep-port-list">${n.outputs
+              .map(
+                (p) =>
+                  `<span class="pep-port-tag" style="--pep-port-c:${pepPhaseColors[p.id] || '#94a3b8'}">${this._esc(p.label)}</span>`
+              )
+              .join('')}</div>`
+          : '';
 
         return `
-          <div class="node-card${sel}${liveCls}${diagCls}" data-node-id="${this._esc(n.id)}"
+          <div class="node-card${sel}${liveCls}${diagCls}${unattachedCls}" data-node-id="${this._esc(n.id)}"
                style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;--node-color:${this._esc(kindMeta.color)}">
-            ${inPorts}${outPorts}
+            ${inPorts}${outPorts}${pepPortLabelsHtml}
             <div class="node-header">
               <div class="node-title-wrap">
                 <span class="node-icon">${this._esc(kindMeta.icon)}</span>

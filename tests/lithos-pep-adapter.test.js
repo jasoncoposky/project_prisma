@@ -5,6 +5,9 @@ import {
   lithosToPrismaGraph,
   prismaGraphToLithosPayloads,
   appendCatalogBundleToGraph,
+  rebuildLithosEffectiveViews,
+  ensureOperationPepInPolicySet,
+  reconcileRulePepAttachment,
   mapLithosVerifyDiagnostics,
   lithosRuleToBlocks,
   blocksToLithosRule,
@@ -73,20 +76,34 @@ test('LithOS PolicySets + Bindings round-trip cleanly through 3-level PrismaGrap
     ],
   });
 
-  // L0: 2 policy sets + 2 groups
+  // L0: 2 policy sets + 2 groups + 1 default local server
   const l0 = graph.getChildren(null);
   assert.equal(l0.filter((n) => n.kind === 'policy_set').length, 2);
   assert.equal(l0.filter((n) => n.kind === 'policy_group').length, 2);
+  assert.equal(l0.filter((n) => n.kind === 'server').length, 1);
 
   const hipaaSet = l0.find((n) => n.props.name === 'hipaa');
   assert.ok(hipaaSet);
   assert.equal(graph.canDrillInto(hipaaSet.id), true);
 
-  // L1: 2 rules inside hipaa
-  const hipaaRules = graph.getChildren(hipaaSet.id);
+  // L1A: 1 Open Operation PEP + 2 rules inside hipaa
+  const hipaaChildren = graph.getChildren(hipaaSet.id);
+  const hipaaPeps = hipaaChildren.filter((n) => n.kind === 'operation_pep');
+  const hipaaRules = hipaaChildren.filter((n) => n.kind === 'rule' || n.kind === 'obligation');
+  assert.equal(hipaaPeps.length, 1);
+  assert.equal(hipaaPeps[0].props.op, 'Open');
+  assert.equal(hipaaPeps[0].outputs.length, 4);
   assert.equal(hipaaRules.length, 2);
   assert.equal(hipaaRules[0].props.ruleId, 'hipaa-open');
   assert.equal(hipaaRules[1].kind, 'obligation');
+
+  // L1B: Server effective view composes rules from hipaa_phi (hipaa) + regulated (gdpr)
+  const srv = l0.find((n) => n.kind === 'server');
+  assert.ok(srv);
+  const srvEffRules = graph.getChildren(srv.id).filter((n) => n.kind === 'effective_rule');
+  assert.equal(srvEffRules.length, 3);
+  assert.ok(srvEffRules.some((r) => r.props.policySetName === 'hipaa' && r.props.ruleId === 'hipaa-open'));
+  assert.ok(srvEffRules.some((r) => r.props.policySetName === 'gdpr' && r.props.ruleId === 'gdpr-residency'));
 
   // L2: nested WHEN + PEP_IF C-blocks on hipaa-open
   const openBlocks = hipaaRules[0].blocks;
@@ -131,7 +148,8 @@ test('appendCatalogBundleToGraph instantiates catalog & published drafts with ve
   assert.equal(sn.props.version, '2026.2');
   assert.equal(sn.props.parent_version, '2026.1');
   assert.equal(sn.props.published, false);
-  assert.equal(graph.getChildren(setId).length, 2);
+  const childRules = graph.getChildren(setId).filter((n) => n.kind === 'rule' || n.kind === 'obligation');
+  assert.equal(childRules.length, 2);
 });
 
 test('LithOS Blockly editor, palette, inspector, and Z3 diagnostic mapping work together', () => {
@@ -147,7 +165,7 @@ test('LithOS Blockly editor, palette, inspector, and Z3 diagnostic mapping work 
   });
 
   const setNode = graph.getChildren(null).find((n) => n.kind === 'policy_set');
-  const ruleNode = graph.getChildren(setNode.id)[0];
+  const ruleNode = graph.getChildren(setNode.id).find((n) => n.kind === 'rule');
 
   const blkHtml = renderBlocklyEditorHtml({ scopeNode: ruleNode, lens, selectedBlockId: ruleNode.blocks[0].id });
   assert.match(blkHtml, /rule hipaa-open/);
@@ -157,6 +175,16 @@ test('LithOS Blockly editor, palette, inspector, and Z3 diagnostic mapping work 
   const psInsp = renderInspectorHtml({ graph, lens, selectedNodeIds: new Set([setNode.id]) });
   assert.match(psInsp, /PolicySet Name/);
   assert.match(psInsp, /lithos-bump-version/);
+
+  const srvNode = graph.getChildren(null).find((n) => n.kind === 'server');
+  const srvInsp = renderInspectorHtml({ graph, lens, selectedNodeIds: new Set([srvNode.id]) });
+  assert.match(srvInsp, /LITHOS SERVER/);
+  assert.match(srvInsp, /Inspect Server PEPs/);
+
+  const pepNode = graph.getChildren(setNode.id).find((n) => n.kind === 'operation_pep');
+  const pepInsp = renderInspectorHtml({ graph, lens, selectedNodeIds: new Set([pepNode.id]) });
+  assert.match(pepInsp, /OPERATION PEP/);
+  assert.match(pepInsp, /\+ Pre/);
 
   const diags = mapLithosVerifyDiagnostics(
     {
@@ -194,4 +222,36 @@ test('Rule AST conversion handles seq statements and inline edits cleanly', () =
     blocks,
   });
   assert.deepEqual(roundTripped, seqRule);
+});
+
+test('Operation PEP re-attachment and server effective view recomputation stay consistent', () => {
+  const graph = lithosToPrismaGraph({
+    zone: 'genomics',
+    serverGroups: ['default', 'hipaa_phi'],
+    servers: [
+      { id: 'lithos-node-1', node_id: 1, host: '10.0.1.11', port: 8080, local: true, status: 'healthy', policy_groups: ['default', 'hipaa_phi'] },
+    ],
+    policySets: [{ name: 'hipaa', version: '2026.1', status: 'published', rules: HIPAA_RULES }],
+    bindings: [{ group: 'hipaa_phi', name: 'hipaa', version: '2026.1', mode: 'enforcing' }],
+  });
+
+  const setNode = graph.getChildren(null).find((n) => n.kind === 'policy_set');
+  const ruleNode = graph.getChildren(setNode.id).find((n) => n.props?.ruleId === 'hipaa-open');
+
+  // Re-attach hipaa-open from Open.Pre to Delete.Post
+  graph.updateNode(ruleNode.id, { props: { op: 'Delete', phase: 'Post', priority: 250 } });
+  reconcileRulePepAttachment(graph, ruleNode.id);
+  rebuildLithosEffectiveViews(graph);
+
+  const delPep = ensureOperationPepInPolicySet(graph, setNode.id, 'Delete');
+  assert.ok(delPep);
+  const delEdge = Array.from(graph.edges.values()).find((e) => e.source === delPep.id && e.target === ruleNode.id);
+  assert.ok(delEdge);
+  assert.equal(delEdge.sourcePort, 'Post');
+  assert.equal(delEdge.kind, 'pep-post');
+
+  // Effective server view now shows Delete PEP carrying hipaa-open!
+  const srv = graph.getChildren(null).find((n) => n.kind === 'server');
+  const srvDelPep = graph.getChildren(srv.id).find((n) => n.kind === 'operation_pep' && n.props?.op === 'Delete');
+  assert.ok(srvDelPep);
 });

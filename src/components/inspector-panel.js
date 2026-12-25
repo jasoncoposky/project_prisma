@@ -167,7 +167,10 @@ export function renderInspectorHtml({
 
   if (lens?.id === 'lithos-pep') {
     if (node.kind === 'policy_set') return renderLithosPolicySetInspector(graph, node, scopeId, diagnostics);
-    if (node.kind === 'policy_group') return renderLithosPolicyGroupInspector(graph, node);
+    if (node.kind === 'policy_group') return renderLithosPolicyGroupInspector(graph, node, scopeId);
+    if (node.kind === 'server') return renderLithosServerInspector(graph, node, scopeId);
+    if (node.kind === 'operation_pep') return renderLithosOperationPepInspector(graph, node);
+    if (node.kind === 'effective_rule') return renderLithosEffectiveRuleInspector(graph, node, diagnostics);
     if (node.kind === 'rule' || node.kind === 'obligation') return renderLithosRuleInspector(node, scopeId, diagnostics);
   }
 
@@ -524,15 +527,21 @@ function renderLithosPolicySetInspector(graph, node, scopeId, diagnostics) {
   `;
 }
 
-function renderLithosPolicyGroupInspector(graph, node) {
+function renderLithosPolicyGroupInspector(graph, node, scopeId) {
   const p = node.props || {};
   const gname = p.groupName || node.title;
   const boundSets = [];
+  const deployedServers = [];
   for (const e of graph.edges.values()) {
     if (e.target === node.id) {
       const src = graph.getNode(e.source);
       if (src && src.kind === 'policy_set') {
         boundSets.push({ edgeId: e.id, title: src.title, mode: e.kind === 'shadow' ? 'shadow' : 'enforcing' });
+      }
+    } else if (e.source === node.id) {
+      const dst = graph.getNode(e.target);
+      if (dst && dst.kind === 'server') {
+        deployedServers.push(dst.title);
       }
     }
   }
@@ -562,8 +571,117 @@ function renderLithosPolicyGroupInspector(graph, node) {
                 .join('')
         }
       </div>
+      <div class="insp-subhead">Participating Servers (${deployedServers.length})</div>
+      <div class="insp-muted">${deployedServers.length ? deployedServers.map((s) => `<span class="insp-mono">${esc(s)}</span>`).join(', ') : 'No servers currently subscribed to this group.'}</div>
       <div class="insp-btn-row">
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Effective PEPs →</button>` : ''}
         <button type="button" class="insp-btn danger" data-insp-act="del-selection">Delete</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLithosServerInspector(graph, node, scopeId) {
+  const p = node.props || {};
+  const groups = Array.isArray(p.policyGroups) ? p.policyGroups : [];
+  const children = graph.getChildren(node.id);
+  const pepNodes = children.filter((c) => c.kind === 'operation_pep');
+  const effRules = children.filter((c) => c.kind === 'effective_rule');
+  const opCounts = new Map();
+  for (const r of effRules) {
+    const op = r.props?.op || 'Open';
+    opCounts.set(op, (opCounts.get(op) || 0) + 1);
+  }
+  const ops = Array.isArray(p.ops) && p.ops.length ? p.ops : LITHOS_OPS;
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:#6366f1">LITHOS SERVER</span>
+        <span class="insp-id">${esc(node.status || 'HEALTHY')}</span>
+      </div>
+      <div class="insp-route">${esc(node.title)}${p.host ? ` · ${esc(p.host)}:${esc(p.port || 8080)}` : ''}</div>
+      <div class="insp-subhead">Subscribed Policy Groups (${groups.length})</div>
+      <div class="insp-list">
+        ${groups.length ? groups.map((g) => `<div class="insp-list-row"><span class="insp-mono">${esc(g)}</span></div>`).join('') : '<div class="insp-muted">default</div>'}
+      </div>
+      <div class="insp-subhead">Active Operation PEPs (${ops.length} hooks · ${effRules.length} rules)</div>
+      <div class="insp-list">
+        ${ops
+          .map((op) => {
+            const cnt = opCounts.get(op) || 0;
+            return `<div class="insp-list-row"><span class="insp-mono">${esc(op)} PEP</span><span class="insp-muted">${cnt} rule${cnt === 1 ? '' : 's'}</span></div>`;
+          })
+          .join('')}
+      </div>
+      <div class="insp-btn-row">
+        ${node.id !== scopeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Inspect Server PEPs →</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderLithosOperationPepInspector(graph, node) {
+  const p = node.props || {};
+  const op = p.op || 'Open';
+  const isAuthoring = p.mode !== 'effective';
+  const attachedByPhase = { Pre: [], Post: [], Except: [], Finally: [] };
+  for (const e of graph.edges.values()) {
+    if (e.source === node.id) {
+      const dst = graph.getNode(e.target);
+      const ph = ['Pre', 'Post', 'Except', 'Finally'].includes(e.sourcePort) ? e.sourcePort : (dst?.props?.phase || 'Pre');
+      if (dst && attachedByPhase[ph]) attachedByPhase[ph].push(dst);
+    }
+  }
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:#f59e0b">OPERATION PEP</span>
+        <span class="insp-id">${esc(op)}</span>
+      </div>
+      <p class="insp-hint">${
+        isAuthoring
+          ? 'Drag from Pre, Post, Except, or Finally ports on this PEP card to attach or re-wire policies, or click a quick-attach button below.'
+          : 'Effective composed PEP hooks active across all bound PolicySets on this target.'
+      }</p>
+      ${
+        isAuthoring
+          ? `<div class="insp-subhead">Quick-Attach Policy to Hook</div>
+             <div class="insp-btn-row" style="flex-wrap:wrap">
+               <button type="button" class="insp-btn" data-lithos-attach-phase="Pre">+ Pre</button>
+               <button type="button" class="insp-btn" data-lithos-attach-phase="Post">+ Post</button>
+               <button type="button" class="insp-btn" data-lithos-attach-phase="Except">+ Except</button>
+               <button type="button" class="insp-btn" data-lithos-attach-phase="Finally">+ Finally</button>
+             </div>`
+          : ''
+      }
+      <div class="insp-subhead">Attached Policies</div>
+      ${['Pre', 'Post', 'Except', 'Finally']
+        .map((ph) => {
+          const list = attachedByPhase[ph];
+          return `<div class="insp-list-row"><span class="insp-mono">${ph}</span><span class="insp-muted">${list.length ? list.map((r) => esc(r.props?.ruleId || r.title)).join(', ') : 'none'}</span></div>`;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderLithosEffectiveRuleInspector(graph, node, diagnostics) {
+  const p = node.props || {};
+  const diags = (diagnostics || []).filter((d) => d.nodeId === node.id || d.nodeId === p.sourceRuleNodeId);
+  return `
+    <div class="insp-section" data-insp-node="${esc(node.id)}">
+      <div class="insp-badge-row">
+        <span class="insp-pill" style="--pill-c:${p.mode === 'shadow' ? '#f59e0b' : '#22c55e'}">${esc((p.mode || 'enforcing').toUpperCase())}</span>
+        <span class="insp-id">${esc(p.op || 'Open')}·${esc(p.phase || 'Pre')}·P${esc(p.priority ?? 100)}</span>
+      </div>
+      <div class="insp-route">${esc(p.ruleId || node.title)}</div>
+      <div class="insp-muted">Owning PolicySet: <strong class="insp-mono">${esc(p.policySetTitle || p.policySetName || '')}</strong></div>
+      ${p.groupName ? `<div class="insp-muted">Via PolicyGroup: <strong class="insp-mono">${esc(p.groupName)}</strong></div>` : ''}
+      <div class="insp-muted" style="margin-top:6px">${esc(node.subtitle || '')}</div>
+      ${diags.map((d) => `<div class="insp-diag-box"><strong>${esc(d.code || 'Z3')}</strong>: ${esc(d.message)}</div>`).join('')}
+      <div class="insp-btn-row">
+        ${p.sourceRuleNodeId ? `<button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Blockly AST →</button>` : ''}
+        ${p.policySetNodeId ? `<button type="button" class="insp-btn" data-lithos-jump-node="${esc(p.policySetNodeId)}">Open PolicySet ↗</button>` : ''}
       </div>
     </div>
   `;
@@ -1120,6 +1238,73 @@ export function wireInspectorEvents(
       const invs = (blk?.fields?.invariants || []).filter((_, i) => i !== Number(btn.dataset.removeWhileInv));
       graph.updateBlock(blkScopeId, blkId, { fields: { invariants: invs } });
       onMutate?.('edit-block');
+    });
+  });
+
+  // Jump to another scope node (e.g. from Effective Policy -> owning PolicySet)
+  container.querySelectorAll('[data-lithos-jump-node]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.lithosJumpNode;
+      if (targetId) onDrill?.(targetId);
+    });
+  });
+
+  // Quick-attach a new Policy to an Operation PEP phase port
+  container.querySelectorAll('[data-lithos-attach-phase]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!nodeId) return;
+      const pepNode = graph.getNode(nodeId);
+      if (!pepNode || pepNode.kind !== 'operation_pep') return;
+      const op = pepNode.props?.op || 'Open';
+      const phase = btn.dataset.lithosAttachPhase || 'Pre';
+      const parentSetId = pepNode.parentId;
+      const existingRules = graph.getChildren(parentSetId).filter((c) => c.kind === 'rule' || c.kind === 'obligation');
+      const idx = existingRules.length + 1;
+      const rid = `${op.toLowerCase()}-${phase.toLowerCase()}-${idx}`;
+      const isFinally = phase === 'Finally';
+      const prio = isFinally ? 900 : 100;
+      const ruleNode = graph.addNode({
+        id: `${parentSetId}::rule:${rid}:${Date.now().toString(36)}`,
+        parentId: parentSetId,
+        level: 1,
+        kind: isFinally ? 'obligation' : 'rule',
+        title: rid,
+        subtitle: isFinally ? 'ALWAYS → msi_emit_audit(NORMAL, policy_event)' : 'IF req.bool:transport_tls eq true → ALLOW',
+        status: isFinally ? 'ACTIVE' : 'ENFORCE',
+        badges: [op, phase, `P${prio}`],
+        x: Math.round((pepNode.x || 48) + 340),
+        y: Math.round((pepNode.y || 64) + existingRules.length * 144),
+        width: 280,
+        height: 122,
+        inputs: [{ id: 'in', label: 'pep_hook', dataType: 'RequestCtx' }],
+        outputs: [{ id: 'out', label: 'next', dataType: 'Effect' }],
+        props: { ruleId: rid, op, phase, priority: prio, attached: true },
+        blocks: isFinally
+          ? [{ id: `blk_${Date.now().toString(36)}_msi`, op: 'CALL_MSI', color: '#f59e0b', fields: { msi: 'msi_emit_audit', args: 'NORMAL, policy_event' }, args: ['msi_emit_audit', 'NORMAL, policy_event'], slots: null }]
+          : [
+              {
+                id: `blk_${Date.now().toString(36)}_when`,
+                op: 'WHEN',
+                color: '#8b5cf6',
+                fields: { label: 'rule guard' },
+                args: ['rule guard'],
+                slots: {
+                  body: [{ id: `blk_${Date.now().toString(36)}_cmp`, op: 'COMPARE', color: '#0ea5e9', fields: { field: 'req.bool', key: 'transport_tls', op: 'eq', value: 'true' }, args: ['req.bool(transport_tls)', 'eq', 'true'], slots: null }],
+                },
+              },
+              { id: `blk_${Date.now().toString(36)}_allow`, op: 'ALLOW', color: '#10b981', fields: {}, args: ['ALLOW'], slots: null },
+            ],
+      });
+      graph.addEdge({
+        id: `pep:${pepNode.id}:${phase}->${ruleNode.id}`,
+        source: pepNode.id,
+        sourcePort: phase,
+        target: ruleNode.id,
+        targetPort: 'in',
+        label: `${phase} · P${prio}`,
+        kind: `pep-${phase.toLowerCase()}`,
+      });
+      onMutate?.('attach-lithos-rule');
     });
   });
 

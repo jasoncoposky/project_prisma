@@ -10,22 +10,63 @@ export const BUILTIN_LENSES = {
   'lithos-pep': {
     id: 'lithos-pep',
     name: 'Lithos PEP',
-    tagline: 'Policy Sets & Groups → Rule Evaluation Pipeline → Nested Blockly Rule AST',
+    tagline: 'Policy Sets → Policy Groups → Servers → Operation PEPs → Blockly AST',
     accent: '#f59e0b',
     levels: [
-      { depth: 0, label: 'Policy Sets & Groups', vplStyle: 'boxes-and-lines' },
-      { depth: 1, label: 'Rule Evaluation Pipeline', vplStyle: 'flow-cards' },
-      { depth: 2, label: 'Rule Predicate & Action AST (Blockly)', vplStyle: 'blockly-ast' },
+      { depth: 0, label: 'Deployment Topology (Sets → Groups → Servers)', vplStyle: 'boxes-and-lines' },
+      { depth: 1, label: 'Operation PEPs & Attached Policies', vplStyle: 'flow-cards' },
+      { depth: 2, label: 'Policy Predicate & Action AST (Blockly)', vplStyle: 'blockly-ast' },
     ],
     nodeKinds: {
       policy_set: { label: 'Policy Set', color: '#22c55e', icon: '◆', canCreate: true, level: 0 },
       policy_group: { label: 'Policy Group', color: '#38bdf8', icon: '▣', canCreate: true, level: 0 },
+      server: { label: 'LithOS Server', color: '#6366f1', icon: '⬡', canCreate: false, level: 0 },
+      operation_pep: { label: 'Operation PEP', color: '#f59e0b', icon: '⚙', canCreate: true, level: 1 },
       rule: { label: 'Policy Rule', color: '#a855f7', icon: '⚡', canCreate: true, level: 1 },
       obligation: { label: 'Audit / Obligation', color: '#10b981', icon: '✓', canCreate: true, level: 1 },
+      effective_rule: { label: 'Effective Policy', color: '#a855f7', icon: '⚡', canCreate: false, level: 1 },
       decision: { label: 'PEP Decision', color: '#ef4444', icon: '⬣', canCreate: false, level: 0 },
     },
     createNodeForKind: (kind, parentId, level) => {
       const k = kind || (level === 0 ? 'policy_set' : 'rule');
+      if (k === 'operation_pep') {
+        const op = 'Commit';
+        return {
+          kind: 'operation_pep',
+          title: `${op} PEP`,
+          subtitle: '4 lifecycle hooks · drag a port to attach a policy',
+          status: 'PEP',
+          badges: [op, '4 HOOKS'],
+          width: 248,
+          height: 158,
+          inputs: [],
+          outputs: [
+            { id: 'Pre', label: 'Pre', dataType: 'PreHook' },
+            { id: 'Post', label: 'Post', dataType: 'PostHook' },
+            { id: 'Except', label: 'Except', dataType: 'ExceptHook' },
+            { id: 'Finally', label: 'Finally', dataType: 'FinallyHook' },
+          ],
+          props: { op, mode: 'authoring' },
+          blocks: [],
+          parentId,
+          level: 1,
+        };
+      }
+      if (k === 'server') {
+        return {
+          kind: 'server',
+          title: 'lithos-node-1',
+          subtitle: '127.0.0.1:8080 · 6 Operation PEPs',
+          status: 'HEALTHY',
+          badges: ['LOCAL', '6 PEPs'],
+          inputs: [{ id: 'in', label: 'policy_groups', dataType: 'PolicyGroup' }],
+          outputs: [],
+          props: { serverId: 'lithos-node-1', host: '127.0.0.1', port: 8080, local: true, policyGroups: ['default'], ops: ['Open', 'Close', 'Commit', 'Federate', 'Reconcile', 'Delete'] },
+          blocks: [],
+          parentId: null,
+          level: 0,
+        };
+      }
       if (k === 'policy_set') {
         const suffix = Math.floor(Math.random() * 90 + 10);
         const name = `custom_set_${suffix}`;

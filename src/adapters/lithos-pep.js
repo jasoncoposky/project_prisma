@@ -506,7 +506,36 @@ export function blocksToLithosRule(ruleNode) {
   return rule;
 }
 
-function makeRuleNode(rule, parentId, index) {
+const LITHOS_OPS = ['Open', 'Close', 'Commit', 'Federate', 'Reconcile', 'Delete'];
+const LITHOS_PHASES = ['Pre', 'Post', 'Except', 'Finally'];
+
+function makeOperationPepNode(op, parentId, yPos, { mode = 'authoring', ruleCount = 0 } = {}) {
+  return {
+    id: `${parentId}::pep:${op}`,
+    parentId,
+    level: 1,
+    kind: 'operation_pep',
+    title: `${op} PEP`,
+    subtitle: `${ruleCount} attached rule${ruleCount === 1 ? '' : 's'}`,
+    status: mode === 'effective' ? 'EFFECTIVE' : 'PEP',
+    badges: [op, mode === 'effective' ? 'COMPOSED' : '4 HOOKS'],
+    x: 48,
+    y: yPos,
+    width: 244,
+    height: 158,
+    inputs: [],
+    outputs: [
+      { id: 'Pre', label: 'Pre', dataType: 'PreHook' },
+      { id: 'Post', label: 'Post', dataType: 'PostHook' },
+      { id: 'Except', label: 'Except', dataType: 'ExceptHook' },
+      { id: 'Finally', label: 'Finally', dataType: 'FinallyHook' },
+    ],
+    props: { op, mode },
+    blocks: [],
+  };
+}
+
+function makeRuleNode(rule, parentId, index, { x = 420, y = 64 } = {}) {
   const op = String(rule.op || 'Open');
   const phase = String(rule.phase || 'Pre');
   const priority = Number.isFinite(Number(rule.priority)) ? Number(rule.priority) : 100;
@@ -522,30 +551,330 @@ function makeRuleNode(rule, parentId, index) {
     subtitle: summarizeLithosRule(rule),
     status: isAudit ? 'ACTIVE' : 'ENFORCE',
     badges: [op, phase, `P${priority}`],
-    x: 64 + (index % 3) * 320,
-    y: 72 + Math.floor(index / 3) * 168,
-    width: 276,
+    x,
+    y,
+    width: 280,
     height: 122,
-    inputs: [{ id: 'in', label: 'ctx', dataType: 'RequestCtx' }],
+    inputs: [{ id: 'in', label: 'pep_hook', dataType: 'RequestCtx' }],
     outputs: [{ id: 'out', label: 'next', dataType: 'Effect' }],
     props: {
       ruleId: rid,
       op,
       phase,
       priority,
+      attached: true,
       effect: rule.body?.deny !== undefined ? 'DENY' : isAudit ? 'AUDIT_ONLY' : 'PERMIT',
     },
     blocks,
   };
 }
 
+function buildAuthoringPepChildren(setId, rulesArr, nodesOut, edgesOut) {
+  const byOp = new Map();
+  for (const r of rulesArr || []) {
+    const op = String(r.op || 'Open');
+    if (!byOp.has(op)) byOp.set(op, []);
+    byOp.get(op).push(r);
+  }
+  const opsToRender = byOp.size > 0
+    ? LITHOS_OPS.filter((o) => byOp.has(o)).concat(Array.from(byOp.keys()).filter((o) => !LITHOS_OPS.includes(o)))
+    : ['Open'];
+
+  let curY = 48;
+  let globalRuleIdx = 0;
+  for (const op of opsToRender) {
+    const opRules = byOp.get(op) || [];
+    const pepNode = makeOperationPepNode(op, setId, curY, { mode: 'authoring', ruleCount: opRules.length });
+    nodesOut.push(pepNode);
+
+    // Group rules in this operation by phase in lifecycle order
+    let phaseRowY = curY;
+    for (const phase of LITHOS_PHASES) {
+      const phRules = opRules
+        .filter((r) => String(r.phase || 'Pre') === phase)
+        .sort((a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100));
+      if (!phRules.length) continue;
+
+      let prevId = pepNode.id;
+      let prevPort = phase;
+      phRules.forEach((r, chainIdx) => {
+        const rx = 420 + chainIdx * 324;
+        const rNode = makeRuleNode(r, setId, globalRuleIdx++, { x: rx, y: phaseRowY });
+        nodesOut.push(rNode);
+        edgesOut.push({
+          id: `pep:${prevId}:${prevPort}->${rNode.id}`,
+          source: prevId,
+          sourcePort: prevPort,
+          target: rNode.id,
+          targetPort: 'in',
+          label: chainIdx === 0 ? `${phase} · P${rNode.props.priority}` : `P${rNode.props.priority}`,
+          kind: `pep-${phase.toLowerCase()}`,
+        });
+        prevId = rNode.id;
+        prevPort = 'out';
+      });
+      phaseRowY += 148;
+    }
+    curY = Math.max(curY + 206, phaseRowY + 32);
+  }
+}
+
 /**
- * Hydrate a full 3-level PrismaGraph from LithOS /admin/policy-sets + /admin/policy/groups/bindings.
+ * Rebuild L1B effective composed Operation PEP subgraphs for every PolicyGroup and Server at L0.
+ */
+export function rebuildLithosEffectiveViews(graph) {
+  if (!graph) return;
+  const l0 = graph.getChildren(null);
+  const setNodes = new Map(l0.filter((n) => n.kind === 'policy_set').map((n) => [n.id, n]));
+  const groupNodes = l0.filter((n) => n.kind === 'policy_group');
+  const serverNodes = l0.filter((n) => n.kind === 'server');
+
+  const clearEffectiveChildren = (parentId) => {
+    const oldChildren = graph.getChildren(parentId);
+    const oldIds = new Set(oldChildren.map((c) => c.id));
+    for (const e of Array.from(graph.edges.values())) {
+      if (oldIds.has(e.source) || oldIds.has(e.target)) {
+        graph.removeEdge(e.id, { recordHistory: false });
+      }
+    }
+    for (const c of oldChildren) {
+      graph.nodes.delete(c.id);
+    }
+  };
+
+  const buildEffectiveScope = (parentId, boundEntries) => {
+    clearEffectiveChildren(parentId);
+    const byOp = new Map();
+    for (const entry of boundEntries) {
+      const ps = entry.policySetNode;
+      const rules = graph
+        .getChildren(ps.id)
+        .filter((r) => (r.kind === 'rule' || r.kind === 'obligation') && r.props?.attached !== false);
+      for (const rn of rules) {
+        const op = String(rn.props?.op || 'Open');
+        if (!byOp.has(op)) byOp.set(op, []);
+        byOp.get(op).push({
+          ruleNode: rn,
+          policySetNode: ps,
+          mode: entry.mode,
+          groupName: entry.groupName,
+        });
+      }
+    }
+
+    const opsToRender = byOp.size > 0
+      ? LITHOS_OPS.filter((o) => byOp.has(o)).concat(Array.from(byOp.keys()).filter((o) => !LITHOS_OPS.includes(o)))
+      : ['Open'];
+
+    let curY = 48;
+    let totalEffRules = 0;
+    let activeOps = 0;
+    for (const op of opsToRender) {
+      const entries = byOp.get(op) || [];
+      if (entries.length > 0) activeOps++;
+      const pepNode = makeOperationPepNode(op, parentId, curY, { mode: 'effective', ruleCount: entries.length });
+      graph.addNode(pepNode, { recordHistory: false });
+
+      let phaseRowY = curY;
+      for (const phase of LITHOS_PHASES) {
+        const phItems = entries
+          .filter((it) => String(it.ruleNode.props?.phase || 'Pre') === phase)
+          .sort((a, b) => Number(b.ruleNode.props?.priority ?? 100) - Number(a.ruleNode.props?.priority ?? 100));
+        if (!phItems.length) continue;
+
+        let prevId = pepNode.id;
+        let prevPort = phase;
+        phItems.forEach((it, idx) => {
+          const rn = it.ruleNode;
+          const prio = rn.props?.priority ?? 100;
+          const psName = it.policySetNode.props?.name || it.policySetNode.title.split('@')[0];
+          const effId = `${parentId}::eff:${op}:${phase}:${psName}:${rn.props?.ruleId || rn.title}:${idx}`;
+          const effNode = {
+            id: effId,
+            parentId,
+            level: 1,
+            kind: 'effective_rule',
+            title: rn.props?.ruleId || rn.title,
+            subtitle: `${psName} · ${rn.subtitle || ''}`,
+            status: it.mode === 'shadow' ? 'SHADOW' : 'ENFORCE',
+            badges: [psName, phase, `P${prio}`],
+            x: 420 + idx * 324,
+            y: phaseRowY,
+            width: 284,
+            height: 122,
+            inputs: [{ id: 'in', label: 'pep_hook', dataType: 'RequestCtx' }],
+            outputs: [{ id: 'out', label: 'next', dataType: 'Effect' }],
+            props: {
+              sourceRuleNodeId: rn.id,
+              policySetNodeId: it.policySetNode.id,
+              policySetName: psName,
+              policySetTitle: it.policySetNode.title,
+              groupName: it.groupName,
+              mode: it.mode,
+              ruleId: rn.props?.ruleId || rn.title,
+              op,
+              phase,
+              priority: prio,
+            },
+            blocks: [],
+          };
+          graph.addNode(effNode, { recordHistory: false });
+          graph.addEdge(
+            {
+              id: `eff:${prevId}:${prevPort}->${effId}`,
+              source: prevId,
+              sourcePort: prevPort,
+              target: effId,
+              targetPort: 'in',
+              label: idx === 0 ? `${phase} · P${prio}` : `P${prio}`,
+              kind: it.mode === 'shadow' ? 'shadow' : `pep-${phase.toLowerCase()}`,
+            },
+            { recordHistory: false }
+          );
+          prevId = effId;
+          prevPort = 'out';
+          totalEffRules++;
+        });
+        phaseRowY += 148;
+      }
+      curY = Math.max(curY + 206, phaseRowY + 32);
+    }
+    return { totalEffRules, activeOps };
+  };
+
+  // 1. Rebuild each PolicyGroup's L1B effective view
+  const bindingsByGroup = new Map();
+  for (const gn of groupNodes) {
+    const bound = [];
+    for (const e of graph.edges.values()) {
+      if (e.target === gn.id && setNodes.has(e.source)) {
+        bound.push({
+          policySetNode: setNodes.get(e.source),
+          mode: e.kind === 'shadow' ? 'shadow' : 'enforcing',
+          groupName: gn.props?.groupName || gn.title,
+        });
+      }
+    }
+    bindingsByGroup.set(gn.id, bound);
+    const { totalEffRules } = buildEffectiveScope(gn.id, bound);
+    const srvCount = Array.from(graph.edges.values()).filter((e) => e.source === gn.id && graph.getNode(e.target)?.kind === 'server').length;
+    graph.updateNode(
+      gn.id,
+      {
+        subtitle: `${bound.length} set${bound.length === 1 ? '' : 's'} · ${srvCount} server${srvCount === 1 ? '' : 's'} · ${totalEffRules} rules`,
+        badges: [`${bound.length} SETS`, `${srvCount} SRVS`],
+      },
+      { recordHistory: false }
+    );
+  }
+
+  // 2. Rebuild each Server's L1B effective view across all its participating PolicyGroups
+  for (const sn of serverNodes) {
+    const seen = new Set();
+    const bound = [];
+    const deployedGroups = [];
+    for (const e of graph.edges.values()) {
+      if (e.target === sn.id) {
+        const gn = graph.getNode(e.source);
+        if (gn && gn.kind === 'policy_group') {
+          deployedGroups.push(gn.props?.groupName || gn.title);
+          for (const item of bindingsByGroup.get(gn.id) || []) {
+            const key = `${item.policySetNode.id}:${item.mode}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              bound.push(item);
+            }
+          }
+        }
+      }
+    }
+    const { totalEffRules, activeOps } = buildEffectiveScope(sn.id, bound);
+    const hostLabel = sn.props?.host ? `${sn.props.host}:${sn.props.port || 8080}` : 'local';
+    graph.updateNode(
+      sn.id,
+      {
+        subtitle: `${hostLabel} · ${totalEffRules} active rule${totalEffRules === 1 ? '' : 's'} across ${activeOps} PEP${activeOps === 1 ? '' : 's'}`,
+        badges: [sn.props?.local ? 'LOCAL' : 'PEER', `${deployedGroups.length} GROUPS`, '6 PEPs'],
+        props: { policyGroups: deployedGroups },
+      },
+      { recordHistory: false }
+    );
+  }
+}
+
+/**
+ * Ensure an Operation PEP node for `op` exists inside PolicySet `setId`.
+ */
+export function ensureOperationPepInPolicySet(graph, setId, op = 'Open') {
+  if (!graph || !setId) return null;
+  const cleanOp = LITHOS_OPS.includes(op) ? op : 'Open';
+  const existing = graph
+    .getChildren(setId)
+    .find((n) => n.kind === 'operation_pep' && n.props?.op === cleanOp);
+  if (existing) return existing;
+  const pepCount = graph.getChildren(setId).filter((n) => n.kind === 'operation_pep').length;
+  const pepNode = makeOperationPepNode(cleanOp, setId, 48 + pepCount * 206, { mode: 'authoring', ruleCount: 0 });
+  return graph.addNode(pepNode);
+}
+
+/**
+ * Re-wire a Policy node inside a PolicySet to match its updated props.{op, phase, priority}.
+ */
+export function reconcileRulePepAttachment(graph, ruleNodeId) {
+  if (!graph || !ruleNodeId) return;
+  const rn = graph.getNode(ruleNodeId);
+  if (!rn || (rn.kind !== 'rule' && rn.kind !== 'obligation') || !rn.parentId) return;
+  const op = rn.props?.op || 'Open';
+  const phase = LITHOS_PHASES.includes(rn.props?.phase) ? rn.props.phase : 'Pre';
+  const prio = rn.props?.priority ?? 100;
+  const pepNode = ensureOperationPepInPolicySet(graph, rn.parentId, op);
+  if (!pepNode) return;
+
+  for (const e of Array.from(graph.edges.values())) {
+    const src = graph.getNode(e.source);
+    if (e.target === rn.id && (src?.kind === 'operation_pep' || src?.kind === 'rule' || src?.kind === 'obligation')) {
+      graph.removeEdge(e.id, { recordHistory: false });
+    }
+  }
+  graph.addEdge(
+    {
+      id: `pep:${pepNode.id}:${phase}->${rn.id}:${Date.now().toString(36)}`,
+      source: pepNode.id,
+      sourcePort: phase,
+      target: rn.id,
+      targetPort: 'in',
+      label: `${phase} · P${prio}`,
+      kind: `pep-${phase.toLowerCase()}`,
+    },
+    { recordHistory: false }
+  );
+  graph.updateNode(
+    rn.id,
+    {
+      status: phase === 'Finally' ? 'ACTIVE' : 'ENFORCE',
+      badges: [op, phase, `P${prio}`],
+      props: { attached: true },
+    },
+    { recordHistory: false }
+  );
+  // Update Operation PEP attached rule count badges
+  for (const pNode of graph.getChildren(rn.parentId).filter((n) => n.kind === 'operation_pep')) {
+    const cnt = graph
+      .getChildren(rn.parentId)
+      .filter((c) => (c.kind === 'rule' || c.kind === 'obligation') && c.props?.attached !== false && c.props?.op === pNode.props?.op)
+      .length;
+    graph.updateNode(pNode.id, { subtitle: `${cnt} attached rule${cnt === 1 ? '' : 's'}` }, { recordHistory: false });
+  }
+}
+
+/**
+ * Hydrate a full 3-level PrismaGraph from LithOS /admin/policy-sets + /admin/policy/groups/bindings + /admin/policy/topology.
  */
 export function lithosToPrismaGraph({
   policySets = [],
   bindings = [],
   serverGroups = ['default'],
+  servers = [],
   zone = 'default',
 } = {}) {
   const nodes = [];
@@ -566,12 +895,12 @@ export function lithosToPrismaGraph({
       subtitle: subscribed.has(clean) ? 'Subscribed on server' : 'Enclave / custom group',
       status: subscribed.has(clean) ? 'SUBSCRIBED' : 'ENCLAVE',
       badges: ['GROUP', subscribed.has(clean) ? 'SERVER' : 'ENCLAVE'],
-      x: 520,
-      y: 72 + idx * 168,
+      x: 460,
+      y: 72 + idx * 176,
       width: 248,
       height: 118,
       inputs: [{ id: 'in', label: 'policy_sets', dataType: 'PolicySet' }],
-      outputs: [{ id: 'out', label: 'decision', dataType: 'Effect' }],
+      outputs: [{ id: 'out', label: 'servers', dataType: 'Server' }],
       props: {
         groupName: clean,
         subscribed: subscribed.has(clean),
@@ -583,8 +912,19 @@ export function lithosToPrismaGraph({
     return gnode;
   };
 
+  // Column 1: PolicySets + their L1A Operation PEP graphs (grouped by primary bound PolicyGroup to avoid edge crossings)
+  const primaryGroupForSet = (s) => {
+    const b = (bindings || []).find((x) => x.name === s.name && x.version === s.version);
+    return b ? String(b.group || 'default') : '\uffff';
+  };
+  const orderedPolicySets = [...(policySets || [])].sort((a, b) => {
+    const ga = primaryGroupForSet(a);
+    const gb = primaryGroupForSet(b);
+    if (ga !== gb) return ga.localeCompare(gb);
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
   let setIdx = 0;
-  for (const s of policySets || []) {
+  for (const s of orderedPolicySets) {
     if (s.status === 'deprecated') continue;
     const rulesArr = Array.isArray(s.rules) ? s.rules : [];
     const name = String(s.name || `set_${setIdx + 1}`);
@@ -596,11 +936,11 @@ export function lithosToPrismaGraph({
       level: 0,
       kind: 'policy_set',
       title: `${name}@${version}`,
-      subtitle: `${rulesArr.length} rule${rulesArr.length === 1 ? '' : 's'} · double-click to edit rules`,
+      subtitle: `${rulesArr.length} rule${rulesArr.length === 1 ? '' : 's'} · double-click to edit PEPs`,
       status: (s.status || 'published').toUpperCase(),
       badges: [(s.status || 'published').toUpperCase(), `${rulesArr.length} RULES`],
-      x: 72,
-      y: 72 + setIdx * 168,
+      x: 64,
+      y: 72 + setIdx * 176,
       width: 272,
       height: 122,
       inputs: [{ id: 'in', label: 'request', dataType: 'RequestCtx' }],
@@ -615,26 +955,7 @@ export function lithosToPrismaGraph({
       blocks: [],
     };
     nodes.push(setNode);
-
-    // L1 rules sorted by priority
-    const sortedRules = [...rulesArr].sort((a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100));
-    let prevRuleId = null;
-    sortedRules.forEach((r, rIdx) => {
-      const rNode = makeRuleNode(r, setId, rIdx);
-      nodes.push(rNode);
-      if (prevRuleId) {
-        edges.push({
-          id: `flow:${prevRuleId}->${rNode.id}`,
-          source: prevRuleId,
-          sourcePort: 'out',
-          target: rNode.id,
-          targetPort: 'in',
-          label: `P${rNode.props.priority}`,
-          kind: 'flow',
-        });
-      }
-      prevRuleId = rNode.id;
-    });
+    buildAuthoringPepChildren(setId, rulesArr, nodes, edges);
 
     for (const b of bindings || []) {
       if (b.name === name && b.version === version) {
@@ -654,7 +975,74 @@ export function lithosToPrismaGraph({
     setIdx++;
   }
 
-  return new PrismaGraph({
+  // Column 3: Servers (wired from their subscribed PolicyGroups in Column 2)
+  const serverList =
+    Array.isArray(servers) && servers.length > 0
+      ? servers
+      : (policySets.length > 0 || bindings.length > 0)
+        ? [
+            {
+              id: 'lithos-node-1',
+              node_id: 1,
+              host: 'local',
+              port: 8080,
+              local: true,
+              status: 'healthy',
+              policy_groups: Array.from(new Set([...subscribed, ...groupNodeMap.keys()])),
+              ops: LITHOS_OPS,
+            },
+          ]
+        : [];
+
+  serverList.forEach((srv, sIdx) => {
+    const srvId = `srv:${srv.id || `lithos-node-${srv.node_id || sIdx + 1}`}`;
+    const srvGroups = Array.isArray(srv.policy_groups) && srv.policy_groups.length ? srv.policy_groups : ['default'];
+    const srvNode = {
+      id: srvId,
+      parentId: null,
+      level: 0,
+      kind: 'server',
+      title: srv.id || `lithos-node-${srv.node_id || sIdx + 1}`,
+      subtitle: `${srv.host || 'local'}:${srv.port || 8080} · 6 Operation PEPs`,
+      status: String(srv.status || 'healthy').toUpperCase(),
+      badges: [srv.local ? 'LOCAL' : 'PEER', '6 PEPs'],
+      x: 860,
+      y: 72 + sIdx * 176,
+      width: 264,
+      height: 122,
+      inputs: [{ id: 'in', label: 'policy_groups', dataType: 'PolicyGroup' }],
+      outputs: [],
+      props: {
+        serverId: srv.id || `lithos-node-${srv.node_id || sIdx + 1}`,
+        nodeId: srv.node_id || sIdx + 1,
+        host: srv.host || 'local',
+        port: srv.port || 8080,
+        local: Boolean(srv.local),
+        policyGroups: srvGroups,
+        ops: Array.isArray(srv.ops) && srv.ops.length ? srv.ops : LITHOS_OPS,
+      },
+      blocks: [],
+    };
+    nodes.push(srvNode);
+
+    for (const gname of srvGroups) {
+      // Only connect/show groups that either have a PolicySet bound OR are explicitly subscribed when policySets exist
+      if (groupNodeMap.has(gname) || (srvGroups.length > 0 && policySets.length > 0 && gname !== 'default')) {
+        const gNode = ensureGroupNode(gname);
+        edges.push({
+          id: `deploy:${gNode.id}->${srvId}`,
+          source: gNode.id,
+          sourcePort: 'out',
+          target: srvId,
+          targetPort: 'in',
+          label: 'deployed',
+          kind: 'deployed',
+        });
+      }
+    }
+  });
+
+  const graph = new PrismaGraph({
     schemaVersion: 1,
     lens: 'lithos-pep',
     title: `LithOS PEP · zone:${zone}`,
@@ -662,6 +1050,9 @@ export function lithosToPrismaGraph({
     nodes,
     edges,
   });
+
+  rebuildLithosEffectiveViews(graph);
+  return graph;
 }
 
 /**
@@ -681,7 +1072,7 @@ export function appendCatalogBundleToGraph(
     setId = `ps:${name}@${nextVer}_${suffix++}`;
   }
 
-  const yPos = 72 + existingSets.length * 168;
+  const yPos = 72 + existingSets.length * 176;
   graph.addNode({
     id: setId,
     parentId: null,
@@ -691,7 +1082,7 @@ export function appendCatalogBundleToGraph(
     subtitle: `draft · ${rules.length} rule${rules.length === 1 ? '' : 's'}${parentVer ? ` · parent ${parentVer}` : ''}`,
     status: 'DRAFT',
     badges: ['DRAFT', `${rules.length} RULES`],
-    x: 72,
+    x: 64,
     y: yPos,
     width: 272,
     height: 122,
@@ -707,24 +1098,11 @@ export function appendCatalogBundleToGraph(
     blocks: [],
   });
 
-  const sortedRules = [...rules].sort((a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100));
-  let prevRuleId = null;
-  sortedRules.forEach((r, idx) => {
-    const rNode = makeRuleNode(r, setId, idx);
-    graph.addNode(rNode);
-    if (prevRuleId) {
-      graph.addEdge({
-        id: `flow:${prevRuleId}->${rNode.id}`,
-        source: prevRuleId,
-        sourcePort: 'out',
-        target: rNode.id,
-        targetPort: 'in',
-        label: `P${rNode.props.priority}`,
-        kind: 'flow',
-      });
-    }
-    prevRuleId = rNode.id;
-  });
+  const childNodes = [];
+  const childEdges = [];
+  buildAuthoringPepChildren(setId, rules, childNodes, childEdges);
+  for (const cn of childNodes) graph.addNode(cn, { recordHistory: false });
+  for (const ce of childEdges) graph.addEdge(ce, { recordHistory: false });
 
   if (targetGroup) {
     let gNode = graph.getChildren(null).find(
@@ -742,15 +1120,32 @@ export function appendCatalogBundleToGraph(
         subtitle: isSub ? 'Subscribed on server' : 'Enclave / custom group',
         status: isSub ? 'SUBSCRIBED' : 'ENCLAVE',
         badges: ['GROUP', isSub ? 'SERVER' : 'ENCLAVE'],
-        x: 520,
-        y: 72 + existingGroups.length * 168,
+        x: 460,
+        y: 72 + existingGroups.length * 176,
         width: 248,
         height: 118,
         inputs: [{ id: 'in', label: 'policy_sets', dataType: 'PolicySet' }],
-        outputs: [{ id: 'out', label: 'decision', dataType: 'Effect' }],
+        outputs: [{ id: 'out', label: 'servers', dataType: 'Server' }],
         props: { groupName: targetGroup, subscribed: isSub },
         blocks: [],
       });
+      // Wire to any local server subscribed to this group
+      for (const srv of graph.getChildren(null).filter((n) => n.kind === 'server')) {
+        if ((srv.props?.policyGroups || []).includes(targetGroup) || isSub) {
+          graph.addEdge(
+            {
+              id: `deploy:${gNode.id}->${srv.id}`,
+              source: gNode.id,
+              sourcePort: 'out',
+              target: srv.id,
+              targetPort: 'in',
+              label: 'deployed',
+              kind: 'deployed',
+            },
+            { recordHistory: false }
+          );
+        }
+      }
     }
     graph.addEdge({
       id: `bind:${setId}->${gNode.id}`,
@@ -763,6 +1158,7 @@ export function appendCatalogBundleToGraph(
     });
   }
 
+  rebuildLithosEffectiveViews(graph);
   return setId;
 }
 
@@ -783,7 +1179,7 @@ export function prismaGraphToLithosPayloads(graph) {
     const version = String(p.version || sn.title.split('@')[1] || '2026.1').trim();
     const childRules = graph
       .getChildren(sn.id)
-      .filter((n) => n.kind === 'rule' || n.kind === 'obligation')
+      .filter((n) => (n.kind === 'rule' || n.kind === 'obligation') && n.props?.attached !== false)
       .map(blocksToLithosRule)
       .sort((a, b) => a.priority - b.priority);
 

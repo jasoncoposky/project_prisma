@@ -436,7 +436,7 @@ export class PrismaGraph {
     if (this.hasChildren(nodeId) || (Array.isArray(node.blocks) && node.blocks.length > 0)) {
       return true;
     }
-    return ['module', 'function', 'policy_set', 'rule', 'obligation', 'active_object', 'handler'].includes(node.kind);
+    return ['module', 'function', 'policy_set', 'policy_group', 'server', 'rule', 'obligation', 'effective_rule', 'active_object', 'handler'].includes(node.kind);
   }
 
   getBreadcrumbs(scopeId = null) {
