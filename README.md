@@ -164,5 +164,5 @@ Package entry points (`package.json` `exports`):
 | **Insight** | `project_insight` | Generalized code indexer, CFG/DFG/SDG static analysis & C++ migration bridge |
 | **Lithos** | `project_lithos` | Split-plane data management control plane & PEP policy sets |
 | **Telos** | `project_telos` (`v1.0.0 GA`) | Proof-carrying AST-to-LLVM 18 synthesis compiler, Z3 verifier & verified `stdlib/` |
-| **Conveyor** | `libconveyor` (`telos` branch) | 100% pure-Telos zero-copy async I/O buffering runtime (9 Z3-verified modules) |
+| **Conveyor** | `libconveyor` (`main`, C++ on `cpp`) | 100% pure-Telos zero-copy async I/O buffering runtime (9 Z3-verified modules, 11/11 CTests) |
 | **Prisma** | `project_prisma` | Standalone ESM multi-lens `<prisma-canvas>` & Interactive Studio (this repo) |
