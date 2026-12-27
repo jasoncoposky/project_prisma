@@ -232,6 +232,63 @@ export class WorkspaceSession {
     return data;
   }
 
+  async explainWorkspace({
+    module = '',
+    fn = '',
+    includePrivate = true,
+    withMutations = false,
+    maxExamples = undefined,
+    maxRejected = undefined,
+    maxMutants = undefined,
+    forceRefresh = false,
+  } = {}) {
+    if (this.mode !== 'bridge-telos' || !this.bridgeAvailable || !this.dir) {
+      return { ok: false, error: 'Contract Audit requires an open local Telos workspace via Studio Bridge.' };
+    }
+    const body = {
+      workspaceDir: this.dir,
+      includePrivate: Boolean(includePrivate),
+      withMutations: Boolean(withMutations),
+    };
+    if (module) body.module = module;
+    if (fn) body.fn = fn;
+    if (maxExamples !== undefined) body.maxExamples = maxExamples;
+    if (maxRejected !== undefined) body.maxRejected = maxRejected;
+    if (maxMutants !== undefined) body.maxMutants = maxMutants;
+    if (forceRefresh) body.forceRefresh = true;
+
+    const res = await fetch(`${this.apiBase}/api/explain`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok && data.ok !== false) {
+      return { ok: false, error: data.error || `Explain failed (HTTP ${res.status})` };
+    }
+    return data;
+  }
+
+  async pinTest({ module, testSexpr }) {
+    if (this.mode !== 'bridge-telos' || !this.bridgeAvailable || !this.dir) {
+      return { ok: false, error: 'Pinning tests requires an open local Telos workspace via Studio Bridge.' };
+    }
+    const res = await fetch(`${this.apiBase}/api/pin-test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workspaceDir: this.dir,
+        module,
+        testSexpr,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok && data.ok !== false) {
+      return { ok: false, error: data.error || `Pin test failed (HTTP ${res.status})` };
+    }
+    return data;
+  }
+
   closeWorkspace() {
     this.mode = 'none';
     this.dir = '';

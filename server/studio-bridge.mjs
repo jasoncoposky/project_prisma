@@ -198,6 +198,97 @@ function extractJsonObject(text) {
   }
 }
 
+function validateTestSexpr(raw) {
+  if (typeof raw !== 'string') return { ok: false, error: 'Missing testSexpr string' };
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\(test(?:\s|$)/.test(trimmed) || !trimmed.endsWith(')')) {
+    return { ok: false, error: 'testSexpr must be a single (test ...) S-expression' };
+  }
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; ++i) {
+    const ch = trimmed[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === ';') {
+      while (i < trimmed.length && trimmed[i] !== '\n') ++i;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth < 0) return { ok: false, error: 'Unbalanced parentheses in testSexpr' };
+      if (depth === 0 && i !== trimmed.length - 1) {
+        return { ok: false, error: 'testSexpr must contain exactly one top-level (test ...) form' };
+      }
+    }
+  }
+  if (inStr || depth !== 0) {
+    return { ok: false, error: 'Unterminated string or unbalanced parentheses in testSexpr' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function findModuleClosingParenIndex(src) {
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  let seenOpen = false;
+  for (let i = 0; i < src.length; ++i) {
+    const ch = src[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === ';') {
+      while (i < src.length && src[i] !== '\n') ++i;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '(') {
+      depth += 1;
+      seenOpen = true;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (seenOpen && depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function extractTestIdFromSexpr(testSexpr) {
+  const m = testSexpr.match(/^\(test\s+"((?:[^"\\]|\\.)*)"/);
+  return m ? m[1] : null;
+}
+
+function clampOptionalInt(val, min, max) {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number.parseInt(String(val), 10);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(max, Math.max(min, n));
+}
+
 async function getGitDirtyFiles(wsDir) {
   const dirty = new Map();
   const top = await execFilePromise('git', ['-C', wsDir, 'rev-parse', '--show-toplevel'], { timeoutMs: 3000 });
@@ -230,6 +321,52 @@ export function createStudioBridgeServer({
 } = {}) {
   const realRoot = fs.realpathSync(path.resolve(rootDir));
   const realStatic = fs.realpathSync(path.resolve(staticDir));
+
+  // In-memory LRU cache for POST /api/explain responses
+  const EXPLAIN_CACHE_MAX = 128;
+  const explainCache = new Map();
+
+  function makeExplainCacheKey(wsDir, { moduleName, fnName, includePrivate, withMutations, maxExamples, maxRejected, maxMutants }) {
+    return JSON.stringify([
+      wsDir,
+      moduleName || '',
+      fnName || '',
+      Boolean(includePrivate),
+      Boolean(withMutations),
+      maxExamples ?? '',
+      maxRejected ?? '',
+      maxMutants ?? '',
+    ]);
+  }
+
+  function getExplainCache(key) {
+    if (!explainCache.has(key)) return null;
+    const entry = explainCache.get(key);
+    explainCache.delete(key);
+    explainCache.set(key, entry);
+    return entry.payload;
+  }
+
+  function setExplainCache(key, wsDir, payload) {
+    if (explainCache.has(key)) explainCache.delete(key);
+    explainCache.set(key, { wsDir, payload, cachedAt: Date.now() });
+    while (explainCache.size > EXPLAIN_CACHE_MAX) {
+      const oldestKey = explainCache.keys().next().value;
+      explainCache.delete(oldestKey);
+    }
+  }
+
+  function invalidateExplainCache(wsDir = null) {
+    if (!wsDir) {
+      explainCache.clear();
+      return;
+    }
+    for (const [k, entry] of Array.from(explainCache.entries())) {
+      if (entry.wsDir === wsDir) {
+        explainCache.delete(k);
+      }
+    }
+  }
 
   async function openWorkspace(wsDir) {
     const manifestPath = path.join(wsDir, 'telos.workspace.json');
@@ -414,6 +551,7 @@ export function createStudioBridgeServer({
         }
       }
       try {
+        invalidateExplainCache(wsDir);
         const result = await openWorkspace(wsDir);
         if (closed) return;
         if (result.ok) {
@@ -620,6 +758,7 @@ export function createStudioBridgeServer({
         };
         writeFileAtomic(path.join(safe.resolved, 'telos.workspace.json'), JSON.stringify(manifest, null, 2) + '\n');
         writeFileAtomic(path.join(safe.resolved, relPath), fmt.stdout);
+        invalidateExplainCache(safe.resolved);
 
         const opened = await openWorkspace(safe.resolved);
         return sendJson(res, opened.status, opened.ok ? { ok: true, workspace: opened.workspace } : { ok: false, error: opened.error });
@@ -700,6 +839,7 @@ export function createStudioBridgeServer({
         }
         writeFileAtomic(path.join(wsDir, 'telos.workspace.json'), JSON.stringify(manifest, null, 2) + '\n');
         savedFiles.push('telos.workspace.json');
+        invalidateExplainCache(wsDir);
 
         return sendJson(res, 200, { ok: true, savedFiles, diagnostics: [] });
       } catch (err) {
@@ -729,12 +869,218 @@ export function createStudioBridgeServer({
             diagnostics: [],
           });
         }
+        invalidateExplainCache(safe.resolved);
         return sendJson(res, 200, {
           ok: Boolean(parsed.ok),
           orderedModules: parsed.ordered_module_names || [],
           report: parsed.report || {},
           moduleReports: parsed.module_reports || {},
           diagnostics: parsed.diagnostics || [],
+        });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Human-Intent Contract Audit (`telos ws explain --json`) with in-memory LRU cache
+    if (req.method === 'POST' && pathname === '/api/explain') {
+      try {
+        const body = await readJsonBody(req);
+        const rawDir = body.workspaceDir ?? body.dir;
+        const safe = resolveSafePath(realRoot, rawDir);
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+        const wsDir = safe.resolved;
+        const manifestPath = path.join(wsDir, 'telos.workspace.json');
+        if (!fs.existsSync(manifestPath)) {
+          return sendJson(res, 404, { ok: false, error: `No telos.workspace.json found in ${wsDir}` });
+        }
+
+        const moduleName = typeof body.module === 'string' ? body.module.trim() : '';
+        const fnName = typeof body.fn === 'string' ? body.fn.trim() : '';
+        const includePrivate = Boolean(body.includePrivate);
+        const withMutations = Boolean(body.withMutations);
+        const forceRefresh = Boolean(body.forceRefresh);
+        const maxExamples = clampOptionalInt(body.maxExamples, 0, 64);
+        const maxRejected = clampOptionalInt(body.maxRejected, 0, 64);
+        const maxMutants = clampOptionalInt(body.maxMutants, 1, 128);
+
+        const cacheKey = makeExplainCacheKey(wsDir, {
+          moduleName,
+          fnName,
+          includePrivate,
+          withMutations,
+          maxExamples,
+          maxRejected,
+          maxMutants,
+        });
+        if (!forceRefresh) {
+          const cached = getExplainCache(cacheKey);
+          if (cached) {
+            return sendJson(res, 200, { ...cached, cached: true });
+          }
+        }
+
+        const args = ['ws', 'explain', '--dir', wsDir];
+        if (moduleName) args.push('--module', moduleName);
+        if (fnName) args.push('--fn', fnName);
+        if (includePrivate) args.push('--include-private');
+        if (withMutations) args.push('--with-mutations');
+        if (maxExamples !== null) args.push('--max-examples', String(maxExamples));
+        if (maxRejected !== null) args.push('--max-rejected', String(maxRejected));
+        if (maxMutants !== null) args.push('--max-mutants', String(maxMutants));
+        args.push('--json');
+
+        const run = await execFilePromise(telosBin, args, {
+          timeout: withMutations ? 180000 : 120000,
+        });
+        const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
+        if (!parsed) {
+          return sendJson(res, 500, {
+            ok: false,
+            error: `telos ws explain produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`,
+          });
+        }
+        if (!parsed.ok) {
+          const errMsg = String(parsed.error || 'telos ws explain failed');
+          const status = /not found|unknown|invalid/i.test(errMsg) ? 400 : 500;
+          return sendJson(res, status, { ok: false, ...parsed, error: errMsg });
+        }
+
+        const responsePayload = { ok: true, ...parsed };
+        setExplainCache(cacheKey, wsDir, responsePayload);
+        return sendJson(res, 200, { ...responsePayload, cached: false });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Transactional Pin Current Behavior: inserts (test "test:pin_..." ...), verifies with Z3, rolls back atomically on error
+    if (req.method === 'POST' && pathname === '/api/pin-test') {
+      try {
+        const body = await readJsonBody(req);
+        const rawDir = body.workspaceDir ?? body.dir;
+        const safe = resolveSafePath(realRoot, rawDir);
+        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+        const wsDir = safe.resolved;
+        const moduleName = typeof body.module === 'string' ? body.module.trim() : '';
+        if (!moduleName) {
+          return sendJson(res, 400, { ok: false, error: 'Missing target module name' });
+        }
+        const testCheck = validateTestSexpr(body.testSexpr ?? body.suggested_test_sexpr);
+        if (!testCheck.ok) {
+          return sendJson(res, 400, { ok: false, error: testCheck.error });
+        }
+        const trimmedTest = testCheck.value;
+
+        const manifestPath = path.join(wsDir, 'telos.workspace.json');
+        if (!fs.existsSync(manifestPath)) {
+          return sendJson(res, 404, { ok: false, error: `No telos.workspace.json found in ${wsDir}` });
+        }
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const modEntry = (manifest.modules || []).find((m) => m && m.name === moduleName);
+        if (!modEntry || !modEntry.path) {
+          return sendJson(res, 404, { ok: false, error: `Module '${moduleName}' not found in workspace manifest` });
+        }
+        const modSafe = resolveSafePath(wsDir, modEntry.path);
+        if (!modSafe.ok) {
+          return sendJson(res, modSafe.status, { ok: false, error: modSafe.error });
+        }
+        const modPath = modSafe.resolved;
+        const origContent = fs.readFileSync(modPath, 'utf8');
+
+        const testId = extractTestIdFromSexpr(trimmedTest);
+        let patchedContent = origContent;
+        let alreadyPinned = false;
+
+        if (origContent.trimStart().startsWith('{')) {
+          // JSON module format
+          const ir = JSON.parse(origContent);
+          const existingTests = Array.isArray(ir.tests) ? ir.tests : [];
+          if (testId && existingTests.some((t) => t && t.id === testId)) {
+            alreadyPinned = true;
+          } else {
+            const wrapper = `(module "${moduleName}" (ir_version ${ir.ir_version || 10}) ${trimmedTest})`;
+            const parsedTestFmt = await execFilePromise(telosBin, ['fmt', '--input', '-', '--to', 'json'], {
+              input: wrapper,
+            });
+            if (!parsedTestFmt.ok) {
+              return sendJson(res, 422, {
+                ok: false,
+                error: `Invalid testSexpr: ${(parsedTestFmt.stderr || parsedTestFmt.stdout || parsedTestFmt.error).trim()}`,
+              });
+            }
+            const parsedWrapper = JSON.parse(parsedTestFmt.stdout);
+            const newTestObj = Array.isArray(parsedWrapper.tests) ? parsedWrapper.tests[0] : null;
+            if (!newTestObj) {
+              return sendJson(res, 422, { ok: false, error: 'testSexpr did not parse into a valid Telos test block' });
+            }
+            ir.tests = [...existingTests, newTestObj];
+            patchedContent = JSON.stringify(ir, null, 2) + '\n';
+          }
+        } else {
+          // S-expr module format: preserve comments & existing formatting by inserting before final module ')'
+          if (testId && origContent.includes(`(test "${testId}"`)) {
+            alreadyPinned = true;
+          } else {
+            const closeIdx = findModuleClosingParenIndex(origContent);
+            if (closeIdx < 0) {
+              return sendJson(res, 422, { ok: false, error: `Could not locate closing ')' in module '${moduleName}'` });
+            }
+            const before = origContent.slice(0, closeIdx).replace(/\s*$/, '');
+            const after = origContent.slice(closeIdx);
+            patchedContent = `${before}\n\n  ${trimmedTest}\n${after}`;
+          }
+        }
+
+        // Phase 1: Validate syntax/IR via `telos fmt --to json` before touching disk
+        const fmtCheck = await execFilePromise(telosBin, ['fmt', '--input', '-', '--to', 'json'], {
+          input: patchedContent,
+        });
+        if (!fmtCheck.ok) {
+          return sendJson(res, 422, {
+            ok: false,
+            rolledBack: false,
+            error: `Pinned test failed syntax validation: ${(fmtCheck.stderr || fmtCheck.stdout || fmtCheck.error).trim()}`,
+          });
+        }
+        const validatedIr = JSON.parse(fmtCheck.stdout);
+
+        // Phase 2: Atomic write + Z3 verification with atomic rollback on any failure
+        if (!alreadyPinned) {
+          writeFileAtomic(modPath, patchedContent);
+        }
+        const verifyEnv = cdcPubEndpoint
+          ? { ...process.env, TELOS_CDC_PUB_ENDPOINT: cdcPubEndpoint }
+          : process.env;
+        const verifyRun = await execFilePromise(telosBin, ['ws', 'verify', '--dir', wsDir], {
+          timeout: 120000,
+          env: verifyEnv,
+        });
+        const verifyParsed = extractJsonObject(verifyRun.stdout) || extractJsonObject(verifyRun.stderr);
+        if (!verifyRun.ok || !verifyParsed || !verifyParsed.ok) {
+          if (!alreadyPinned) {
+            writeFileAtomic(modPath, origContent);
+          }
+          return sendJson(res, 422, {
+            ok: false,
+            rolledBack: !alreadyPinned,
+            error: `Verification failed after pinning test; changes rolled back.`,
+            diagnostics: verifyParsed?.diagnostics || [],
+          });
+        }
+
+        invalidateExplainCache(wsDir);
+        return sendJson(res, 200, {
+          ok: true,
+          alreadyPinned,
+          module: moduleName,
+          relPath: modEntry.path,
+          testId,
+          testSexpr: trimmedTest,
+          tests: Array.isArray(validatedIr.tests) ? validatedIr.tests : [],
+          report: verifyParsed.report || {},
         });
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message });

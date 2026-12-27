@@ -552,6 +552,35 @@ svg.edges-layer {
   color: #cbd5e1;
 }
 
+.badge.strength-pill {
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 1.5px 7px;
+  white-space: nowrap;
+}
+.badge.strength-pill.tone-strong {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.badge.strength-pill.tone-partial {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.badge.strength-pill.tone-unconstrained {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.36);
+}
+.badge.strength-pill.tone-danger {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.5);
+}
+
 .drill-hint {
   font-size: 10px;
   color: var(--node-color, #93c5fd);
@@ -1506,6 +1535,7 @@ export class PrismaCanvas extends HTMLElement {
     this._blocklyExprMode = 'visual';
     this._highlightedNodes = new Map();
     this._activeDevNodes = new Map();
+    this._contractAudits = new Map();
     this._cdcRaf = null;
     this._cdcDirtyScopes = new Set();
     this._cdcNeedFit = false;
@@ -1681,6 +1711,64 @@ export class PrismaCanvas extends HTMLElement {
   setDiagnostics(diags = []) {
     this._diagnostics = Array.isArray(diags) ? diags : [];
     this._render();
+  }
+
+  get contractAudits() {
+    return new Map(this._contractAudits);
+  }
+
+  setContractAudits(entries) {
+    this._contractAudits.clear();
+    const incoming = entries instanceof Map ? entries : new Map(Object.entries(entries || {}));
+    for (const [id, info] of incoming.entries()) {
+      if (info && typeof info === 'object') {
+        this._contractAudits.set(id, info);
+      }
+    }
+    this._render();
+  }
+
+  mergeContractAudits(entries) {
+    const incoming = entries instanceof Map ? entries : new Map(Object.entries(entries || {}));
+    let changed = false;
+    for (const [id, info] of incoming.entries()) {
+      if (info && typeof info === 'object') {
+        this._contractAudits.set(id, info);
+        changed = true;
+      }
+    }
+    if (changed) this._render();
+  }
+
+  clearContractAudits() {
+    if (this._contractAudits.size === 0) return;
+    this._contractAudits.clear();
+    this._render();
+  }
+
+  _formatStrengthPill(audit) {
+    if (!audit || typeof audit !== 'object' || !audit.strength) return null;
+    const raw = String(audit.strength).toLowerCase().trim();
+    const reason = String(audit.strength_reason || '');
+    const ambCount = Array.isArray(audit.ambiguity_questions) ? audit.ambiguity_questions.length : 0;
+    if (raw === 'strong') {
+      return { strength: 'strong', label: 'STRONG', toneCls: 'tone-strong', reason };
+    }
+    if (raw === 'partial') {
+      return {
+        strength: 'partial',
+        label: ambCount > 0 ? `PARTIAL · ${ambCount}` : 'PARTIAL',
+        toneCls: 'tone-partial',
+        reason,
+      };
+    }
+    if (raw === 'unconstrained') {
+      return { strength: 'unconstrained', label: 'UNCONSTRAINED', toneCls: 'tone-unconstrained', reason };
+    }
+    if (raw === 'vacuous' || raw === 'tautological') {
+      return { strength: raw, label: raw.toUpperCase(), toneCls: 'tone-danger', reason };
+    }
+    return { strength: raw, label: raw.toUpperCase(), toneCls: 'tone-unconstrained', reason };
   }
 
   setToolMode(mode) {
@@ -2142,6 +2230,7 @@ export class PrismaCanvas extends HTMLElement {
     this._selectedNodeId = null;
     this._selectedEdgeId = null;
     this._pendingWire = null;
+    this._contractAudits.clear();
     this.setAttribute('lens', this._graph.lens);
     this._render();
     this.zoomToFit();
@@ -2165,6 +2254,7 @@ export class PrismaCanvas extends HTMLElement {
     this._selectedEdgeId = null;
     this._selectedBlockId = null;
     this._pendingWire = null;
+    this._contractAudits.clear();
     this._render();
     this.zoomToFit();
     this._emitSelection();
@@ -2953,6 +3043,13 @@ export class PrismaCanvas extends HTMLElement {
               .join('')}</div>`
           : '';
 
+        const audit = n.kind === 'function' ? this._contractAudits.get(n.id) || null : null;
+        const strengthPill = audit ? this._formatStrengthPill(audit) : null;
+        const strengthBadgeHtml = strengthPill
+          ? `<span class="badge strength-pill ${strengthPill.toneCls}" data-contract-strength="${this._esc(strengthPill.strength)}" title="${this._esc(strengthPill.reason || strengthPill.label)}">${this._esc(strengthPill.label)}</span>`
+          : '';
+        const visibleBadges = strengthPill ? n.badges.slice(0, 2) : n.badges.slice(0, 3);
+
         return `
           <div class="node-card${sel}${liveCls}${devCls}${diagCls}${unattachedCls}" data-node-id="${this._esc(n.id)}"${devReasonAttr}
                style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;--node-color:${this._esc(kindMeta.color)}">
@@ -2967,7 +3064,8 @@ export class PrismaCanvas extends HTMLElement {
             <div class="node-body">
               <div class="node-subtitle" title="${this._esc(n.subtitle)}">${this._esc(n.subtitle)}</div>
               <div class="badge-row">
-                ${n.badges.slice(0, 3).map((b) => `<span class="badge">${this._esc(b)}</span>`).join('')}
+                ${visibleBadges.map((b) => `<span class="badge">${this._esc(b)}</span>`).join('')}
+                ${strengthBadgeHtml}
                 ${drillable ? `<button class="drill-hint" data-drill-btn="${this._esc(n.id)}">Drill ↘</button>` : ''}
               </div>
             </div>

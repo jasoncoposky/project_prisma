@@ -127,6 +127,15 @@ const state = {
   wsWatchSource: null,
   wsWatchDir: '',
   suppressWatchUntil: 0,
+  contractAudits: new Map(),
+  moduleExplainLoaded: new Set(),
+  moduleExplainLoading: new Set(),
+  fnExplainLoading: new Set(),
+  fnMutationLoading: new Set(),
+  fnPinningMutant: new Map(),
+  auditErrors: new Map(),
+  functionInspectorTab: null,
+  explainEpoch: 0,
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -441,10 +450,270 @@ function renderModuleTree() {
   }
 }
 
+// ---- Human-Intent Contract Audit (L1 Badges + L2 Inspector) ----
+function resetContractAudits() {
+  state.explainEpoch += 1;
+  state.contractAudits.clear();
+  state.moduleExplainLoaded.clear();
+  state.moduleExplainLoading.clear();
+  state.fnExplainLoading.clear();
+  state.fnMutationLoading.clear();
+  state.fnPinningMutant.clear();
+  state.auditErrors.clear();
+  if (typeof canvas.clearContractAudits === 'function') {
+    canvas.clearContractAudits();
+  }
+}
+
+function getInspectedTargetNode() {
+  const g = canvas.graph;
+  if (!g) return null;
+  if (canvas.scopeId && canvas.selectedBlockId) return null;
+  if (canvas.selectedEdgeId && g.edges.has(canvas.selectedEdgeId)) return null;
+  const selList = Array.from(canvas.selectedNodeIds || []).filter((id) => g.nodes.has(id));
+  if (selList.length > 1) return null;
+  const targetId = selList[0] || canvas.scopeId;
+  return targetId ? g.getNode(targetId) : null;
+}
+
+function resolveFnNodeIdForExplain(modName, fnExplain) {
+  const modId = `mod:${modName}`;
+  const exactId = `${modId}::${fnExplain.fn_id}`;
+  if (canvas.graph.nodes.has(exactId)) return exactId;
+  const children = canvas.graph.getChildren(modId);
+  const bySym = children.find(
+    (c) => c.kind === 'function' && (c.props?.symbolId === fnExplain.fn_id || c.title === fnExplain.fn_name)
+  );
+  return bySym ? bySym.id : null;
+}
+
+function applyExplainFunctions(modName, fns, { preserveMutations = true } = {}) {
+  const delta = new Map();
+  for (const fnExplain of fns || []) {
+    if (!fnExplain || typeof fnExplain !== 'object') continue;
+    const nodeId = resolveFnNodeIdForExplain(modName, fnExplain);
+    if (!nodeId) continue;
+    const prev = state.contractAudits.get(nodeId);
+    if (preserveMutations && prev?.mutations_audited && !fnExplain.mutations_audited) {
+      continue;
+    }
+    state.contractAudits.set(nodeId, fnExplain);
+    state.auditErrors.delete(nodeId);
+    delta.set(nodeId, fnExplain);
+  }
+  if (delta.size > 0 && typeof canvas.mergeContractAudits === 'function') {
+    canvas.mergeContractAudits(delta);
+  }
+}
+
+async function fetchModuleExplain(modName, { force = false } = {}) {
+  if (!modName || session.mode !== 'bridge-telos' || !session.bridgeAvailable || !session.dir) return;
+  if (!force && (state.moduleExplainLoaded.has(modName) || state.moduleExplainLoading.has(modName))) return;
+
+  const epoch = state.explainEpoch;
+  state.moduleExplainLoading.add(modName);
+  state.auditErrors.delete(`mod:${modName}`);
+  renderStudioInspector();
+
+  try {
+    const res = await session.explainWorkspace({
+      module: modName,
+      includePrivate: true,
+      withMutations: false,
+      forceRefresh: force,
+    });
+    if (epoch !== state.explainEpoch) return;
+    if (res && res.ok) {
+      state.moduleExplainLoaded.add(modName);
+      applyExplainFunctions(modName, res.functions || [], { preserveMutations: !force });
+    } else {
+      state.auditErrors.set(`mod:${modName}`, res?.error || 'Failed to explain module contracts');
+    }
+  } catch (err) {
+    if (epoch !== state.explainEpoch) return;
+    state.auditErrors.set(`mod:${modName}`, err.message || 'Failed to explain module contracts');
+  } finally {
+    if (epoch === state.explainEpoch) {
+      state.moduleExplainLoading.delete(modName);
+      renderStudioInspector();
+    }
+  }
+}
+
+async function fetchSingleFnExplain(fnNode, { withMutations = false, forceRefresh = false } = {}) {
+  if (!fnNode || fnNode.kind !== 'function') return;
+  if (session.mode !== 'bridge-telos' || !session.bridgeAvailable || !session.dir) return;
+  const modNode = fnNode.parentId ? canvas.graph.getNode(fnNode.parentId) : null;
+  const modName = modNode?.title || '';
+  if (!modName) return;
+
+  if (withMutations && session.isDirty(canvas.graph)) {
+    const saved = await handleSaveWorkspace();
+    if (!saved) return;
+  }
+
+  const epoch = state.explainEpoch;
+  const loadSet = withMutations ? state.fnMutationLoading : state.fnExplainLoading;
+  if (loadSet.has(fnNode.id)) return;
+  loadSet.add(fnNode.id);
+  state.auditErrors.delete(fnNode.id);
+  renderStudioInspector();
+  if (withMutations) {
+    announce(`Auditing spec strength with mutations for ${fnNode.title}…`);
+  }
+
+  try {
+    const res = await session.explainWorkspace({
+      module: modName,
+      fn: fnNode.props?.symbolId || fnNode.title,
+      includePrivate: true,
+      withMutations,
+      forceRefresh,
+    });
+    if (epoch !== state.explainEpoch) return;
+    if (res && res.ok && Array.isArray(res.functions) && res.functions.length > 0) {
+      const fnAudit = res.functions[0];
+      state.contractAudits.set(fnNode.id, fnAudit);
+      state.auditErrors.delete(fnNode.id);
+      if (typeof canvas.mergeContractAudits === 'function') {
+        canvas.mergeContractAudits(new Map([[fnNode.id, fnAudit]]));
+      }
+      if (withMutations) {
+        const amb = Array.isArray(fnAudit.ambiguity_questions) ? fnAudit.ambiguity_questions.length : 0;
+        announce(
+          amb === 0
+            ? `Contract audit complete for ${fnNode.title}: ${fnAudit.strength.toUpperCase()} (zero SpecAmbiguity)`
+            : `Contract audit for ${fnNode.title}: ${amb} SpecAmbiguity question${amb === 1 ? '' : 's'} found`
+        );
+      }
+    } else {
+      const errMsg = res?.error || `No audit result returned for ${fnNode.title}`;
+      state.auditErrors.set(fnNode.id, errMsg);
+      if (withMutations) announce(`Contract audit failed: ${errMsg}`);
+    }
+  } catch (err) {
+    if (epoch !== state.explainEpoch) return;
+    state.auditErrors.set(fnNode.id, err.message || 'Contract audit error');
+    if (withMutations) announce(`Contract audit error: ${err.message}`);
+  } finally {
+    if (epoch === state.explainEpoch) {
+      loadSet.delete(fnNode.id);
+      renderStudioInspector();
+    }
+  }
+}
+
+async function handlePinBehavior(fnNode, question) {
+  if (!fnNode || !question?.suggested_test_sexpr) return;
+  if (session.mode !== 'bridge-telos' || !session.bridgeAvailable || !session.dir) return;
+  const modNode = fnNode.parentId ? canvas.graph.getNode(fnNode.parentId) : null;
+  if (!modNode) return;
+
+  if (session.isDirty(canvas.graph)) {
+    const saved = await handleSaveWorkspace();
+    if (!saved) return;
+  }
+
+  const epoch = state.explainEpoch;
+  state.fnPinningMutant.set(fnNode.id, question.mutant_id || 'pin');
+  state.auditErrors.delete(fnNode.id);
+  state.suppressWatchUntil = Date.now() + 4500;
+  renderStudioInspector();
+  announce(`Pinning current behavior for ${fnNode.title} and verifying with Z3…`);
+
+  try {
+    const res = await session.pinTest({
+      module: modNode.title,
+      testSexpr: question.suggested_test_sexpr,
+    });
+    if (epoch !== state.explainEpoch) return;
+    state.fnPinningMutant.delete(fnNode.id);
+
+    if (!res || !res.ok) {
+      const errMsg = res?.error || 'Pinning behavior failed; disk changes rolled back.';
+      state.auditErrors.set(fnNode.id, errMsg);
+      renderStudioInspector();
+      announce(`Pin failed: ${errMsg}`);
+      return;
+    }
+
+    // Keep in-memory module _rawExtras.tests synchronized so future saves preserve pinned tests
+    if (Array.isArray(res.tests)) {
+      const curExtras = modNode.props?._rawExtras || {};
+      modNode.props = {
+        ...(modNode.props || {}),
+        _rawExtras: { ...curExtras, tests: res.tests },
+      };
+    }
+    state.moduleExplainLoaded.delete(modNode.title);
+    renderStudioInspector();
+    announce(`Pinned test in ${modNode.title} (Z3 verified) — re-running Contract Audit…`);
+
+    // Re-run Contract Audit with mutations automatically
+    await fetchSingleFnExplain(fnNode, { withMutations: true, forceRefresh: true });
+  } catch (err) {
+    if (epoch !== state.explainEpoch) return;
+    state.fnPinningMutant.delete(fnNode.id);
+    state.auditErrors.set(fnNode.id, err.message || 'Pinning behavior failed');
+    renderStudioInspector();
+    announce(`Pin error: ${err.message}`);
+  }
+}
+
+function syncContractAuditForCurrentView() {
+  if (session.mode !== 'bridge-telos' || !session.bridgeAvailable || !session.dir) return;
+  if (canvas.graph.lens !== 'telos-workspace') return;
+
+  const scopeNode = canvas.scopeId ? canvas.graph.getNode(canvas.scopeId) : null;
+  if (scopeNode?.kind === 'module') {
+    fetchModuleExplain(scopeNode.title);
+    return;
+  }
+  if (scopeNode?.kind === 'function') {
+    if (!state.contractAudits.has(scopeNode.id)) {
+      fetchSingleFnExplain(scopeNode, { withMutations: false });
+    }
+    return;
+  }
+  const target = getInspectedTargetNode();
+  if (target?.kind === 'function') {
+    const modNode = target.parentId ? canvas.graph.getNode(target.parentId) : null;
+    if (modNode) fetchModuleExplain(modNode.title);
+  }
+}
+
+function buildContractAuditForTarget(targetNode) {
+  if (!targetNode || targetNode.kind !== 'function' || canvas.graph.lens !== 'telos-workspace') {
+    return null;
+  }
+  const modNode = targetNode.parentId ? canvas.graph.getNode(targetNode.parentId) : null;
+  const modName = modNode?.title || '';
+  const canAudit = session.mode === 'bridge-telos' && session.bridgeAvailable && Boolean(session.dir);
+  const data = state.contractAudits.get(targetNode.id) || null;
+  const loading =
+    state.fnExplainLoading.has(targetNode.id) ||
+    (Boolean(modName) && state.moduleExplainLoading.has(modName));
+  const error =
+    state.auditErrors.get(targetNode.id) ||
+    (modName ? state.auditErrors.get(`mod:${modName}`) : '') ||
+    '';
+  return {
+    canAudit,
+    status: data ? 'ready' : loading ? 'loading' : error ? 'error' : 'idle',
+    data,
+    error,
+    auditingMutations: state.fnMutationLoading.has(targetNode.id),
+    pinningMutantId: state.fnPinningMutant.get(targetNode.id) || null,
+  };
+}
+
 // ---- Right Rail Tab 1: Live Interactive Inspector ----
 function renderStudioInspector() {
   const g = canvas.graph;
   const lens = getLens(g.lens);
+  const targetNode = getInspectedTargetNode();
+  const contractAudit = buildContractAuditForTarget(targetNode);
+
   studioInspectorHost.innerHTML = renderInspectorHtml({
     graph: g,
     lens,
@@ -453,6 +722,8 @@ function renderStudioInspector() {
     selectedEdgeId: canvas.selectedEdgeId,
     selectedBlockId: canvas.selectedBlockId,
     diagnostics: state.diagnostics,
+    contractAudit,
+    activeFunctionTab: state.functionInspectorTab,
   });
   wireInspectorEvents(studioInspectorHost, {
     graph: g,
@@ -461,6 +732,7 @@ function renderStudioInspector() {
     selectedNodeIds: canvas.selectedNodeIds,
     selectedEdgeId: canvas.selectedEdgeId,
     selectedBlockId: canvas.selectedBlockId,
+    contractAudit,
     onMutate: (reason) => {
       canvas._render();
       renderModuleTree();
@@ -476,6 +748,23 @@ function renderStudioInspector() {
     },
     onDuplicateSelection: () => canvas.duplicateSelection(),
     onDeleteSelection: () => canvas.deleteSelection(),
+    onSelectFunctionTab: (tab) => {
+      state.functionInspectorTab = tab;
+      renderStudioInspector();
+    },
+    onRunMutationAudit: (fnNode) => {
+      fetchSingleFnExplain(fnNode, { withMutations: true, forceRefresh: false });
+    },
+    onRefreshAudit: (fnNode) => {
+      fetchSingleFnExplain(fnNode, { withMutations: false, forceRefresh: true });
+    },
+    onPinBehavior: (fnNode, question) => {
+      handlePinBehavior(fnNode, question);
+    },
+    onDeselectBlock: () => {
+      canvas.clearSelection();
+      renderStudioInspector();
+    },
   });
 }
 
@@ -638,6 +927,7 @@ async function confirmIfDirty(actionLabel = 'continue') {
 }
 
 function applyLoadedGraph(graph) {
+  resetContractAudits();
   state.diagnostics = [];
   canvas.setDiagnostics([]);
   canvas.setGraph(graph);
@@ -648,6 +938,7 @@ function applyLoadedGraph(graph) {
   renderStudioInspector();
   renderDiagnostics('Workspace loaded. Click Verify Z3 to prove contracts & bounds.', '');
   updateTelemetry();
+  syncContractAuditForCurrentView();
 }
 
 function stopWorkspaceWatch() {
@@ -705,6 +996,7 @@ function startWorkspaceWatch(dir) {
       .map((n) => n.id);
 
     session.name = nextGraph.title;
+    resetContractAudits();
     canvas.setGraph(nextGraph);
     session.markSaved(canvas.graph);
     const changedMods = Array.isArray(data.changedModules) ? data.changedModules : [];
@@ -748,6 +1040,7 @@ function startWorkspaceWatch(dir) {
     renderFeed();
     renderDiagnostics(`${summary}. Click Verify Z3 to prove.`, 'ok');
     updateTelemetry();
+    syncContractAuditForCurrentView();
     announce(summary);
   });
 
@@ -801,8 +1094,10 @@ async function handleSaveWorkspace() {
     }
     state.diagnostics = [];
     canvas.setDiagnostics([]);
+    resetContractAudits();
     renderDiagnostics(`Saved ${(res.savedFiles || []).join(', ')}`, 'ok');
     updateTelemetry();
+    syncContractAuditForCurrentView();
     announce(`Saved workspace (${(res.savedFiles || []).length} file(s))`);
     return true;
   } catch (err) {
@@ -839,9 +1134,11 @@ async function handleVerifyWorkspace() {
       }
     }
     session.markSaved(canvas.graph);
+    resetContractAudits();
     canvas._render();
     renderModuleTree();
     renderStudioInspector();
+    syncContractAuditForCurrentView();
 
     const r = res.report || {};
     if (res.ok) {
@@ -871,6 +1168,7 @@ async function handleCloseWorkspace({ skipDirty = false, skipHistory = false } =
   stopWorkspaceWatch();
   cdcClient.disconnect();
   session.closeWorkspace();
+  resetContractAudits();
   state.showingSample = false;
   state.diagnostics = [];
   canvas.setDiagnostics([]);
@@ -1406,10 +1704,12 @@ canvas.addEventListener('prisma-drill', () => {
   renderModuleTree();
   renderStudioInspector();
   recordNavHistory();
+  syncContractAuditForCurrentView();
 });
 canvas.addEventListener('prisma-select', () => {
   renderModuleTree();
   renderStudioInspector();
+  syncContractAuditForCurrentView();
 });
 canvas.addEventListener('prisma-change', () => {
   renderModuleTree();
@@ -1476,6 +1776,7 @@ renderFeed();
         renderPalette();
         renderModuleTree();
         renderStudioInspector();
+        syncContractAuditForCurrentView();
       }
       recordNavHistory({ replace: true });
       return;

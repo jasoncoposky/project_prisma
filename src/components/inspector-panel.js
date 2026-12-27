@@ -74,6 +74,8 @@ export function renderInspectorHtml({
   selectedEdgeId = null,
   selectedBlockId = null,
   diagnostics = [],
+  contractAudit = null,
+  activeFunctionTab = null,
 }) {
   if (!graph) {
     return `<div class="insp-empty">Open or create a workspace to inspect nodes, wires, and AST blocks.</div>`;
@@ -84,7 +86,7 @@ export function renderInspectorHtml({
     const scopeNode = graph.getNode(scopeId);
     const blk = scopeNode ? graph.findBlock(scopeId, selectedBlockId) : null;
     if (blk) {
-      return renderBlockInspector(scopeNode, blk, diagnostics);
+      return renderBlockInspector(scopeNode, blk, diagnostics, { canReturnToAudit: scopeNode?.kind === 'function' });
     }
   }
 
@@ -175,7 +177,9 @@ export function renderInspectorHtml({
 
   if (lens?.id === 'telos-workspace') {
     if (node.kind === 'module') return renderTelosModuleInspector(graph, node, scopeId);
-    if (node.kind === 'function') return renderTelosFunctionInspector(node, scopeId);
+    if (node.kind === 'function') {
+      return renderTelosFunctionInspector(node, scopeId, { contractAudit, activeFunctionTab });
+    }
     if (node.kind === 'struct') return renderTelosStructInspector(node);
     if (node.kind === 'enum') return renderTelosEnumInspector(node);
     if (node.kind === 'extern') return renderTelosExternInspector(node);
@@ -256,12 +260,403 @@ function renderTelosModuleInspector(graph, node, scopeId) {
   `;
 }
 
-function renderTelosFunctionInspector(node, scopeId) {
+function formatStrengthMeta(auditData) {
+  if (!auditData || !auditData.strength) return null;
+  const raw = String(auditData.strength).toLowerCase().trim();
+  const ambCount = Array.isArray(auditData.ambiguity_questions) ? auditData.ambiguity_questions.length : 0;
+  if (raw === 'strong') return { strength: 'strong', label: 'STRONG', tone: 'strong' };
+  if (raw === 'partial') {
+    return {
+      strength: 'partial',
+      label: ambCount > 0 ? `PARTIAL · ${ambCount}` : 'PARTIAL',
+      tone: 'partial',
+    };
+  }
+  if (raw === 'unconstrained') return { strength: 'unconstrained', label: 'UNCONSTRAINED', tone: 'unconstrained' };
+  if (raw === 'vacuous' || raw === 'tautological') {
+    return { strength: raw, label: raw.toUpperCase(), tone: 'danger' };
+  }
+  return { strength: raw, label: raw.toUpperCase(), tone: 'unconstrained' };
+}
+
+function formatExampleKind(kind) {
+  const k = String(kind || 'example').toLowerCase();
+  if (k === 'zero_boundary') return 'zero';
+  if (k === 'min_boundary') return 'min';
+  if (k === 'max_boundary') return 'max';
+  if (k === 'near_miss_rejected') return 'rejected';
+  return k.replaceAll('_', ' ');
+}
+
+function formatExampleInputs(ex) {
+  if (Array.isArray(ex?.args) && ex.args.length > 0) {
+    return ex.args.map((a) => `${a.name} = ${a.value}`).join(', ');
+  }
+  return String(ex?.summary || '—');
+}
+
+function renderContractAuditTab(node, scopeId, contractAudit) {
+  const audit = contractAudit || {};
+  const fn = audit.data || null;
+  const isLoading = audit.status === 'loading';
+  const auditingMutations = Boolean(audit.auditingMutations);
+  const pinningMutantId = audit.pinningMutantId || null;
+  const canAudit = Boolean(audit.canAudit);
+  const errMsg = audit.error ? String(audit.error) : '';
+
+  if (!fn && !canAudit) {
+    return `
+      <div class="ca-panel" data-contract-audit-panel="1">
+        <div class="ca-card ca-empty-card">
+          <div class="ca-card-title">Human-Intent Contract Audit</div>
+          <p class="insp-muted">Open a local Telos workspace via Studio Bridge to inspect plain-English contracts, Z3 + ORC LLJIT concrete examples, and SpecAmbiguity mutation audits.</p>
+        </div>
+        ${node.id !== scopeId ? `<div class="insp-btn-row"><button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Blocks (L2)</button></div>` : ''}
+      </div>
+    `;
+  }
+
+  if (!fn && isLoading) {
+    return `
+      <div class="ca-panel" data-contract-audit-panel="1">
+        <div class="ca-card ca-loading-card">
+          <span class="ca-spinner" aria-hidden="true"></span>
+          <div>
+            <div class="ca-card-title">Analyzing Contract…</div>
+            <p class="insp-muted">Running Z3 boundary synthesis &amp; ORC LLJIT concrete evaluation.</p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (!fn && errMsg) {
+    return `
+      <div class="ca-panel" data-contract-audit-panel="1">
+        <div class="insp-diag-box"><strong>Contract Audit Error</strong>: ${esc(errMsg)}</div>
+        <div class="insp-btn-row">
+          <button type="button" class="insp-btn primary" data-audit-act="refresh">Retry Contract Audit</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (!fn) {
+    return `
+      <div class="ca-panel" data-contract-audit-panel="1">
+        <div class="ca-card ca-empty-card">
+          <div class="ca-card-title">Contract Audit Ready</div>
+          <p class="insp-muted">Click below to synthesize plain-English contracts and Z3 concrete examples for <code>${esc(node.title)}</code>.</p>
+          <div class="insp-btn-row">
+            <button type="button" class="insp-btn primary" data-audit-act="refresh">Run Contract Audit</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const strengthMeta = formatStrengthMeta(fn);
+  const reqEng = Array.isArray(fn.requires_english) ? fn.requires_english : [];
+  const reqSexpr = Array.isArray(fn.requires_sexpr) ? fn.requires_sexpr : [];
+  const ensEng = Array.isArray(fn.ensures_english) ? fn.ensures_english : [];
+  const ensSexpr = Array.isArray(fn.ensures_sexpr) ? fn.ensures_sexpr : [];
+  const allowedEff = Array.isArray(fn.allowed_effects) ? fn.allowed_effects : [];
+  const forbiddenEff = Array.isArray(fn.forbidden_effects) ? fn.forbidden_effects : [];
+  const loopSummaries = Array.isArray(fn.loop_summaries) ? fn.loop_summaries : [];
+  const securityNotes = Array.isArray(fn.security_notes) ? fn.security_notes : [];
+  const validExamples = Array.isArray(fn.valid_examples) ? fn.valid_examples : [];
+  const rejectedExamples = Array.isArray(fn.rejected_examples) ? fn.rejected_examples : [];
+  const questions = Array.isArray(fn.ambiguity_questions) ? fn.ambiguity_questions : [];
+  const mutationsAudited = Boolean(fn.mutations_audited);
+
+  const renderSexprDetails = (list, label) => {
+    if (!list.length) return '';
+    return `
+      <details class="ca-sexpr-details">
+        <summary title="Toggle formal Telos S-expression">S-expr (${list.length})</summary>
+        <div class="ca-sexpr-list" aria-label="${esc(label)}">
+          ${list.map((sx) => `<code class="ca-sexpr-code">${esc(sx)}</code>`).join('')}
+        </div>
+      </details>
+    `;
+  };
+
+  return `
+    <div class="ca-panel" data-contract-audit-panel="1">
+      <!-- 1. Header & Strength Pill -->
+      <div class="ca-card ca-header-card">
+        <div class="ca-header-top">
+          ${
+            strengthMeta
+              ? `<span class="ca-strength-pill tone-${esc(strengthMeta.tone)}" data-audit-strength="${esc(strengthMeta.strength)}" title="${esc(fn.strength_reason || strengthMeta.label)}">${esc(strengthMeta.label)}</span>`
+              : ''
+          }
+          <button
+            type="button"
+            class="ca-audit-btn${auditingMutations ? ' is-loading' : ''}"
+            data-audit-act="run-mutations"
+            ${auditingMutations || Boolean(pinningMutantId) ? 'disabled' : ''}
+            title="Mutate function body and check whether Z3 contracts and pinned tests kill every non-equivalent mutant"
+          >
+            ${auditingMutations ? '<span class="ca-spinner sm" aria-hidden="true"></span>Auditing Mutants…' : 'Audit Spec Strength'}
+          </button>
+        </div>
+        <code class="ca-signature">${esc(fn.signature_display || `${node.title}(...)`)}</code>
+        ${fn.strength_reason ? `<div class="ca-reason">${esc(fn.strength_reason)}</div>` : ''}
+        ${errMsg ? `<div class="insp-diag-box">${esc(errMsg)}</div>` : ''}
+      </div>
+
+      <!-- 2. Plain-English Contract Card -->
+      <div class="ca-card">
+        <div class="ca-block">
+          <div class="ca-block-head">
+            <span class="ca-section-label">Requires (Preconditions)</span>
+          </div>
+          ${
+            reqEng.length > 0
+              ? `<ul class="ca-bullets">${reqEng.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>`
+              : `<div class="ca-muted-note">No preconditions (accepts full input domain)</div>`
+          }
+          ${renderSexprDetails(reqSexpr, 'Requires S-expressions')}
+        </div>
+
+        <div class="ca-block">
+          <div class="ca-block-head">
+            <span class="ca-section-label">Guarantees (Postconditions)</span>
+          </div>
+          ${
+            ensEng.length > 0
+              ? `<ul class="ca-bullets">${ensEng.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`
+              : `<div class="ca-muted-note ca-warn-note">No behavioral postcondition declared</div>`
+          }
+          ${renderSexprDetails(ensSexpr, 'Ensures S-expressions')}
+        </div>
+
+        <div class="ca-block">
+          <div class="ca-block-head">
+            <span class="ca-section-label">Capabilities</span>
+          </div>
+          <div class="ca-chip-group">
+            ${allowedEff
+              .map((eff) => {
+                const isPure = /pure/i.test(eff);
+                return `<span class="ca-cap-chip ${isPure ? 'cap-pure' : 'cap-allowed'}">${esc(eff)}</span>`;
+              })
+              .join('')}
+            ${forbiddenEff
+              .map((eff) => `<span class="ca-cap-chip cap-forbidden" title="Statically forbidden by Telos effect checker"><span class="ca-shield" aria-hidden="true">🛡</span>${esc(eff)}</span>`)
+              .join('')}
+          </div>
+        </div>
+
+        ${
+          loopSummaries.length > 0
+            ? `<div class="ca-block">
+                <div class="ca-block-head"><span class="ca-section-label">Loops &amp; Termination</span></div>
+                <ul class="ca-bullets">${loopSummaries.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+              </div>`
+            : ''
+        }
+
+        ${
+          securityNotes.length > 0
+            ? `<div class="ca-block">
+                <div class="ca-block-head"><span class="ca-section-label">Security &amp; Information Flow</span></div>
+                <ul class="ca-bullets">${securityNotes.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+              </div>`
+            : ''
+        }
+      </div>
+
+      <!-- 3. Concrete Examples Table (Z3 + ORC LLJIT) -->
+      <div class="ca-card">
+        <div class="ca-block-head">
+          <span class="ca-section-label">Concrete Examples (Z3 + ORC LLJIT)</span>
+          <span class="ca-count">${validExamples.length}</span>
+        </div>
+        ${
+          validExamples.length > 0
+            ? `<div class="ca-table-wrap">
+                <table class="ca-table">
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Inputs</th>
+                      <th>Output</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${validExamples
+                      .map(
+                        (ex) => `
+                      <tr>
+                        <td><span class="ca-kind-tag" title="${esc(ex.kind || '')}">${esc(formatExampleKind(ex.kind))}</span></td>
+                        <td class="ca-cell-inputs">${esc(formatExampleInputs(ex))}</td>
+                        <td class="ca-cell-out">${
+                          ex.evaluated_jit
+                            ? `<code class="ca-out-jit">${esc(ex.observed_output)}</code>`
+                            : `<span class="ca-out-nonscalar">verified (non-scalar)</span>`
+                        }</td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="ca-muted-note">No concrete examples synthesized for this function.</div>`
+        }
+
+        ${
+          rejectedExamples.length > 0
+            ? `<div class="ca-rejected-box" data-rejected-examples="1">
+                <div class="ca-rejected-title">Near-Miss Rejected Inputs (${rejectedExamples.length})</div>
+                <ul class="ca-rejected-list">
+                  ${rejectedExamples
+                    .map(
+                      (rx) => `
+                    <li class="ca-rejected-item">
+                      <code class="ca-rejected-inputs">${esc(formatExampleInputs(rx))}</code>
+                      <span class="ca-rejected-clause">violates ${esc(rx.violated_clause || rx.summary || 'precondition')}</span>
+                    </li>`
+                    )
+                    .join('')}
+                </ul>
+              </div>`
+            : ''
+        }
+      </div>
+
+      <!-- 4. Interactive SpecAmbiguity Resolution Cards -->
+      <div class="ca-card" data-spec-ambiguity-section="1">
+        <div class="ca-block-head">
+          <span class="ca-section-label">SpecAmbiguity Mutation Audit</span>
+          ${mutationsAudited ? `<span class="ca-count">${questions.length} open</span>` : ''}
+        </div>
+        ${
+          !mutationsAudited
+            ? `<div class="ca-muted-note">Click <strong>Audit Spec Strength</strong> above to synthesize contract-valid mutants and surface underspecified edge cases.</div>`
+            : `
+              <div class="ca-mut-stats">
+                <span class="ca-stat"><strong>${esc(fn.total_mutants ?? 0)}</strong> mutants</span>
+                <span class="ca-stat tone-ok"><strong>${esc(fn.killed_by_contract ?? 0)}</strong> contract</span>
+                <span class="ca-stat tone-cyan"><strong>${esc(fn.killed_by_test ?? 0)}</strong> test</span>
+                <span class="ca-stat ${questions.length > 0 ? 'tone-warn' : 'tone-ok'}"><strong>${questions.length}</strong> surviving</span>
+              </div>
+              ${
+                questions.length === 0
+                  ? `<div class="ca-zero-banner" data-zero-ambiguity="1">
+                      <span class="ca-check" aria-hidden="true">✓</span>
+                      <span>Zero SpecAmbiguity — all non-equivalent mutants killed by contracts/tests</span>
+                    </div>`
+                  : `<div class="ca-amb-list">
+                      ${questions
+                        .map((q, idx) => {
+                          const isPinning = pinningMutantId === q.mutant_id;
+                          return `
+                          <article class="ca-amb-card" data-ambiguity-card="${esc(q.mutant_id || idx)}">
+                            <p class="ca-amb-question">${esc(q.question_text)}</p>
+                            <div class="ca-amb-compare">
+                              <div class="ca-amb-col cur">
+                                <span class="ca-amb-col-lbl">Current returns</span>
+                                <code class="ca-amb-val">${esc(q.current_output)}</code>
+                              </div>
+                              <div class="ca-amb-col mut">
+                                <span class="ca-amb-col-lbl">Mutant (${esc(q.operator_name || 'mut')}) returns</span>
+                                <code class="ca-amb-val">${esc(q.mutant_output)}</code>
+                              </div>
+                            </div>
+                            ${
+                              q.original_sexpr && q.mutated_sexpr
+                                ? `<div class="ca-amb-diff"><code>${esc(q.original_sexpr)}</code> → <code>${esc(q.mutated_sexpr)}</code></div>`
+                                : ''
+                            }
+                            <div class="ca-amb-actions">
+                              <button
+                                type="button"
+                                class="ca-pin-btn"
+                                data-audit-pin="${idx}"
+                                ${Boolean(pinningMutantId) || auditingMutations ? 'disabled' : ''}
+                                title="${esc(q.suggested_test_sexpr || 'Pin current return value as a verified regression test')}"
+                              >
+                                ${isPinning ? '<span class="ca-spinner sm" aria-hidden="true"></span>Pinning &amp; Verifying…' : 'Pin Current Behavior'}
+                              </button>
+                            </div>
+                          </article>`;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            `
+        }
+      </div>
+
+      ${
+        node.id !== scopeId
+          ? `<div class="insp-btn-row">
+              <button type="button" class="insp-btn primary" data-insp-act="drill-node">Edit Blocks (L2)</button>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderTelosFunctionInspector(node, scopeId, { contractAudit = null, activeFunctionTab = null } = {}) {
   const p = node.props || {};
   const params = Array.isArray(p.params) ? p.params : [];
   const effects = new Set(Array.isArray(p.effects) ? p.effects : []);
   const reqs = Array.isArray(p.requires) ? p.requires : [];
   const enss = Array.isArray(p.ensures) ? p.ensures : [];
+
+  const resolvedTab =
+    activeFunctionTab === 'audit' || activeFunctionTab === 'properties'
+      ? activeFunctionTab
+      : contractAudit?.canAudit || contractAudit?.data
+        ? 'audit'
+        : 'properties';
+
+  const strengthMeta = formatStrengthMeta(contractAudit?.data);
+
+  const tabBarHtml = `
+    <div class="insp-subtabs" role="tablist" aria-label="Function inspector mode">
+      <button
+        type="button"
+        class="insp-subtab${resolvedTab === 'audit' ? ' active' : ''}"
+        role="tab"
+        aria-selected="${resolvedTab === 'audit' ? 'true' : 'false'}"
+        data-fn-tab="audit"
+      >
+        <span>Contract Audit</span>
+        ${
+          strengthMeta
+            ? `<span class="ca-dot tone-${esc(strengthMeta.tone)}" aria-hidden="true"></span>`
+            : ''
+        }
+      </button>
+      <button
+        type="button"
+        class="insp-subtab${resolvedTab === 'properties' ? ' active' : ''}"
+        role="tab"
+        aria-selected="${resolvedTab === 'properties' ? 'true' : 'false'}"
+        data-fn-tab="properties"
+      >
+        Properties
+      </button>
+    </div>
+  `;
+
+  if (resolvedTab === 'audit') {
+    return `
+      <div class="insp-section" data-insp-node="${esc(node.id)}">
+        <div class="insp-badge-row">
+          <span class="insp-pill" style="--pill-c:#10b981">FUNCTION</span>
+          <span class="insp-id">${esc(p.symbolId || `fn:${node.title}`)}</span>
+        </div>
+        ${tabBarHtml}
+        ${renderContractAuditTab(node, scopeId, contractAudit)}
+      </div>
+    `;
+  }
 
   return `
     <div class="insp-section" data-insp-node="${esc(node.id)}">
@@ -269,6 +664,7 @@ function renderTelosFunctionInspector(node, scopeId) {
         <span class="insp-pill" style="--pill-c:#10b981">FUNCTION</span>
         <span class="insp-id">${esc(p.symbolId || `fn:${node.title}`)}</span>
       </div>
+      ${tabBarHtml}
       <label class="insp-field">
         <span>Function Name</span>
         <input type="text" data-node-field="title" value="${esc(node.title)}" />
@@ -741,7 +1137,7 @@ function renderLithosRuleInspector(node, scopeId, diagnostics) {
   `;
 }
 
-function renderBlockInspector(scopeNode, blk, diagnostics) {
+function renderBlockInspector(scopeNode, blk, diagnostics, { canReturnToAudit = false } = {}) {
   const op = String(blk.op || 'RAW').toUpperCase();
   const f = blk.fields || {};
   const fieldInput = (key, label, placeholder = '') => `
@@ -870,6 +1266,11 @@ function renderBlockInspector(scopeNode, blk, diagnostics) {
 
   return `
     <div class="insp-section" data-insp-block="${esc(blk.id)}" data-scope-node="${esc(scopeNode.id)}">
+      ${
+        canReturnToAudit
+          ? `<button type="button" class="ca-back-link" data-audit-act="back-to-function">← Back to ${esc(scopeNode.title)} Contract Audit</button>`
+          : ''
+      }
       <div class="insp-badge-row">
         <span class="insp-pill" style="--pill-c:${esc(blk.color || '#38bdf8')}">${esc(op)} BLOCK</span>
         <span class="insp-id">${esc(blk.jsonPath || blk.id)}</span>
@@ -935,7 +1336,23 @@ function renderGenericNodeInspector(graph, node, lens, scopeId) {
 
 export function wireInspectorEvents(
   container,
-  { graph, scopeId, selectedNodeIds, selectedEdgeId, selectedBlockId, onMutate, onDrill, onDuplicateSelection, onDeleteSelection }
+  {
+    graph,
+    scopeId,
+    selectedNodeIds,
+    selectedEdgeId,
+    selectedBlockId,
+    contractAudit = null,
+    onMutate,
+    onDrill,
+    onDuplicateSelection,
+    onDeleteSelection,
+    onSelectFunctionTab,
+    onRunMutationAudit,
+    onRefreshAudit,
+    onPinBehavior,
+    onDeselectBlock,
+  }
 ) {
   if (!container || !graph) return;
 
@@ -944,6 +1361,46 @@ export function wireInspectorEvents(
   const blkRoot = container.querySelector('[data-insp-block]');
   const blkId = blkRoot?.dataset.inspBlock || selectedBlockId;
   const blkScopeId = blkRoot?.dataset.scopeNode || scopeId;
+
+  // Function inspector sub-tabs (Contract Audit / Properties)
+  container.querySelectorAll('[data-fn-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.fnTab;
+      if (tab === 'audit' || tab === 'properties') {
+        onSelectFunctionTab?.(tab);
+      }
+    });
+  });
+
+  // Contract Audit actions
+  container.querySelectorAll('[data-audit-act]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.auditAct;
+      const fnNode = nodeId ? graph.getNode(nodeId) : null;
+      if (act === 'run-mutations' && fnNode) {
+        onRunMutationAudit?.(fnNode);
+      } else if (act === 'refresh' && fnNode) {
+        onRefreshAudit?.(fnNode);
+      } else if (act === 'back-to-function') {
+        onDeselectBlock?.();
+      }
+    });
+  });
+
+  // Pin Current Behavior buttons on SpecAmbiguity cards
+  container.querySelectorAll('[data-audit-pin]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number.parseInt(btn.dataset.auditPin, 10);
+      const fnNode = nodeId ? graph.getNode(nodeId) : null;
+      const questions = Array.isArray(contractAudit?.data?.ambiguity_questions)
+        ? contractAudit.data.ambiguity_questions
+        : [];
+      const q = Number.isInteger(idx) ? questions[idx] : null;
+      if (fnNode && q) {
+        onPinBehavior?.(fnNode, q);
+      }
+    });
+  });
 
   const updateFnSubtitle = (nid) => {
     const n = graph.getNode(nid);
