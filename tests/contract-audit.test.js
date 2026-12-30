@@ -15,6 +15,10 @@ import {
 } from '../src/model/audit-summary.js';
 import { getLens } from '../src/lenses/index.js';
 import { renderInspectorHtml } from '../src/components/inspector-panel.js';
+import {
+  renderWorkspaceAuditPanelHtml,
+  filterWorkspaceAuditFunctions,
+} from '../src/components/workspace-audit-panel.js';
 
 const TELOS_BIN = process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos';
 const LITHOS_TELOS_DIR = '/home/darkfell/dev/project_lithos/telos';
@@ -693,3 +697,218 @@ test(
     }
   }
 );
+
+test('filterWorkspaceAuditFunctions filters by strength tier, module, and case-insensitive query', () => {
+  const fns = [
+    { module_name: 'auth', fn_id: 'fn:check_tok', fn_name: 'check_token', strength: 'strong' },
+    { module_name: 'auth', fn_id: 'fn:parse_hdr', fn_name: 'parse_header', strength: 'partial', ambiguity_questions: [{}] },
+    { module_name: 'lease', fn_id: 'fn:acquire', fn_name: 'lease_acquire', strength: 'vacuous' },
+    { module_name: 'lease', fn_id: 'fn:release', fn_name: 'lease_release', strength: 'tautological' },
+    { module_name: 'math', fn_id: 'fn:clamp_99', fn_name: 'clamp_pos', strength: 'unconstrained' },
+  ];
+
+  assert.equal(filterWorkspaceAuditFunctions(fns, { filter: 'all' }).length, 5);
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'needs-audit' }).map((f) => f.fn_name),
+    ['parse_header', 'lease_acquire', 'lease_release']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'strong' }).map((f) => f.fn_name),
+    ['check_token']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'unconstrained' }).map((f) => f.fn_name),
+    ['clamp_pos']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { moduleFilter: 'lease' }).map((f) => f.fn_name),
+    ['lease_acquire', 'lease_release']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { query: 'CLAMP_99' }).map((f) => f.fn_name),
+    ['clamp_pos']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { query: 'TOKEN' }).map((f) => f.fn_name),
+    ['check_token']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { query: 'AuTh' }).map((f) => f.fn_name),
+    ['check_token', 'parse_header']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'needs-audit', moduleFilter: 'lease', query: 'acq' }).map((f) => f.fn_name),
+    ['lease_acquire']
+  );
+});
+
+test('renderWorkspaceAuditPanelHtml renders KPI tiles, stacked kill-rate bar, severity-sorted rows, filters, standalone state, and escapes XSS', () => {
+  const sampleFns = [
+    {
+      module_name: 'zeta',
+      fn_id: 'fn:ok',
+      fn_name: 'ok_strong',
+      strength: 'strong',
+      mutations_audited: true,
+      total_mutants: 2,
+      killed_by_contract: 2,
+      killed_by_test: 0,
+      ambiguity_questions: [],
+      requires_english: ['x > 0'],
+      ensures_english: ['result >= 0'],
+    },
+    {
+      module_name: 'alpha',
+      fn_id: 'fn:part',
+      fn_name: 'partial_clamp',
+      strength: 'partial',
+      mutations_audited: true,
+      total_mutants: 4,
+      killed_by_contract: 1,
+      killed_by_test: 1,
+      ambiguity_questions: [{ mutant_id: 'm1' }, { mutant_id: 'm2' }],
+      requires_english: ['x >= -100'],
+      ensures_english: ['result >= 0'],
+    },
+    {
+      module_name: 'alpha',
+      fn_id: 'fn:vac',
+      fn_name: 'vacuous_fn',
+      strength: 'vacuous',
+      mutations_audited: false,
+      total_mutants: 0,
+      requires_english: ['x > 10', 'x < 0'],
+      ensures_english: ['result == 0'],
+    },
+    {
+      module_name: 'beta',
+      fn_id: 'fn:uncon',
+      fn_name: 'unconstrained_fn',
+      strength: 'unconstrained',
+      mutations_audited: false,
+      total_mutants: 0,
+      requires_english: [],
+      ensures_english: [],
+    },
+  ];
+
+  // 1. Full populated dashboard render
+  const html = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    workspaceName: 'demo_ws',
+    hasScanned: true,
+    functions: sampleFns,
+    filter: 'all',
+    moduleFilter: '',
+    query: '',
+    includePrivate: true,
+  });
+
+  // 4 KPI tiles
+  assert.ok(html.includes('data-wa-kpi-strip="1"'));
+  assert.ok(html.includes('Strong'));
+  assert.ok(html.includes('Partial / Open'));
+  assert.ok(html.includes('Unconstrained'));
+  assert.ok(html.includes('Kill Rate'));
+  assert.ok(html.includes('25%')); // 1 of 4 strong
+  assert.ok(html.includes('2 open')); // 2 surviving ambiguities
+  assert.ok(html.includes('66.7%')); // (2+1+1)/6 = 66.7%
+  assert.ok(html.includes('1 vacuous/tautological'));
+
+  // 3-segment stacked kill bar summing <= 100%
+  assert.ok(html.includes('data-kill-bar="1"'));
+  const widthMatches = [...html.matchAll(/data-kill-seg="(contract|test|surviving)"[^>]*style="width:([0-9.]+)%"/g)];
+  assert.equal(widthMatches.length, 3, 'expected 3 stacked progress segments');
+  const totalPct = widthMatches.reduce((acc, m) => acc + Number(m[2]), 0);
+  assert.ok(totalPct > 95 && totalPct <= 100, `expected stacked widths to sum to <= 100%, got ${totalPct}`);
+
+  // Severity order in rendered triage list: vacuous -> partial -> unconstrained -> strong
+  const idxVac = html.indexOf('data-wa-jump-fn="fn:vac"');
+  const idxPart = html.indexOf('data-wa-jump-fn="fn:part"');
+  const idxUncon = html.indexOf('data-wa-jump-fn="fn:uncon"');
+  const idxStrong = html.indexOf('data-wa-jump-fn="fn:ok"');
+  assert.ok(idxVac > 0 && idxVac < idxPart && idxPart < idxUncon && idxUncon < idxStrong, 'rows must be sorted by severity');
+
+  // Filter chips, module select (sorted distinct), search input, checkbox
+  assert.ok(html.includes('data-wa-filter="all"'));
+  assert.ok(html.includes('data-wa-filter="needs-audit"'));
+  assert.ok(html.includes('data-wa-filter="strong"'));
+  assert.ok(html.includes('data-wa-filter="unconstrained"'));
+  assert.ok(html.includes('data-wa-module="1"'));
+  assert.ok(html.includes('All modules'));
+  const optAlpha = html.indexOf('<option value="alpha"');
+  const optBeta = html.indexOf('<option value="beta"');
+  const optZeta = html.indexOf('<option value="zeta"');
+  assert.ok(optAlpha > 0 && optAlpha < optBeta && optBeta < optZeta, 'module options must be sorted');
+  assert.ok(html.includes('data-wa-query="1"'));
+  assert.ok(html.includes('data-wa-toggle="include-private"') && html.includes('checked'));
+
+  // Mutation ratio on audited rows & req/ens count on non-mutation rows
+  assert.ok(html.includes('2/4'));
+  assert.ok(html.includes('2/2'));
+  assert.ok(html.includes('2 req'));
+
+  // 2. Filtered view & empty filter match
+  const needsAuditHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    functions: sampleFns,
+    filter: 'needs-audit',
+  });
+  assert.ok(needsAuditHtml.includes('vacuous_fn'));
+  assert.ok(needsAuditHtml.includes('partial_clamp'));
+  assert.ok(!needsAuditHtml.includes('ok_strong'));
+  assert.ok(!needsAuditHtml.includes('unconstrained_fn'));
+
+  const noMatchHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    functions: sampleFns,
+    query: 'definitely_missing_xyz',
+  });
+  assert.ok(noMatchHtml.includes('No functions match the current filter.'));
+
+  // 3. Pre-scan state & null kill rate
+  const preScanHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: false,
+    functions: [],
+  });
+  assert.ok(preScanHtml.includes('Click Scan Workspace to audit contracts across this workspace.'));
+  assert.ok(preScanHtml.includes('—'));
+
+  // 4. Standalone / offline disabled state
+  const offlineHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: false,
+    hasScanned: false,
+    functions: [],
+  });
+  assert.ok(offlineHtml.includes('Open a local Telos workspace to run Z3 Contract Audit.'));
+  assert.match(offlineHtml, /data-wa-act="scan"[^>]*disabled/);
+  assert.match(offlineHtml, /data-wa-act="scan-mutations"[^>]*disabled/);
+
+  // 5. Mutating spinner & Error banner with Retry + XSS escaping
+  const xssHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    workspaceName: '<img src=x onerror=alert(1)>',
+    hasScanned: true,
+    mutating: true,
+    error: '<script>alert("err")</script>',
+    functions: [
+      {
+        module_name: 'mod" onclick="evil()',
+        fn_id: 'fn:<bad>',
+        fn_name: '<script>alert("fn")</script>',
+        strength: 'partial',
+        mutations_audited: false,
+      },
+    ],
+  });
+  assert.ok(!xssHtml.includes('<script>'), 'script tags must be HTML-escaped');
+  assert.ok(!xssHtml.includes('<img src=x'), 'img tags must be HTML-escaped');
+  assert.ok(!xssHtml.includes('" onclick="evil()'), 'attribute quotes must be HTML-escaped');
+  assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;err&quot;)&lt;/script&gt;'));
+  assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;fn&quot;)&lt;/script&gt;'));
+  assert.ok(xssHtml.includes('data-wa-act="retry"'));
+  assert.ok(xssHtml.includes('ca-spinner'), 'mutating state should show spinner');
+});

@@ -38,6 +38,7 @@
           <button class="btn" id="openWsBtn" type="button" title="Open workspace (Ctrl+O)">Open</button>
           <button class="btn btn-signal" id="saveWsBtn" type="button" title="Save workspace (Ctrl+S)">Save</button>
           <button class="btn" id="verifyWsBtn" type="button" title="Verify with Z3 (Ctrl+Shift+V)">Verify Z3</button>
+          <button class="btn" id="auditWsBtn" type="button" title="Audit workspace contracts">Audit</button>
           <button class="btn" id="closeWsBtn" type="button" title="Close workspace">Close</button>
         </div>
       </div>
@@ -181,10 +182,14 @@
       </section>
     </main>
 
-    <aside class="rail-right" aria-label="Inspector, Z3 diagnostics, and live CDC stream">
+    <aside class="rail-right" aria-label="Inspector, contract audit, Z3 diagnostics, and live CDC stream">
       <div class="right-tabs" role="tablist" aria-label="Right rail panels">
         <button class="right-tab active" id="tabInspectorBtn" type="button" role="tab" aria-selected="true" aria-controls="panelInspector">
           Inspector
+        </button>
+        <button class="right-tab" id="tabAuditBtn" type="button" role="tab" aria-selected="false" aria-controls="panelAudit">
+          Audit
+          <span class="tab-badge" id="auditBadgeCount">0</span>
         </button>
         <button class="right-tab" id="tabLiveBtn" type="button" role="tab" aria-selected="false" aria-controls="panelLive">
           Z3 &amp; Live CDC
@@ -194,6 +199,10 @@
 
       <div class="right-panel" id="panelInspector" role="tabpanel" aria-labelledby="tabInspectorBtn">
         <div class="rail-scroll inspector-scroll" id="studioInspectorHost"></div>
+      </div>
+
+      <div class="right-panel" id="panelAudit" role="tabpanel" aria-labelledby="tabAuditBtn" hidden>
+        <div class="rail-scroll audit-scroll" id="studioAuditHost"></div>
       </div>
 
       <div class="right-panel" id="panelLive" role="tabpanel" aria-labelledby="tabLiveBtn" hidden>

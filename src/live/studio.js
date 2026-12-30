@@ -10,6 +10,11 @@ import {
   renderInspectorHtml,
   wireInspectorEvents,
 } from '../index.js';
+import { summarizeWorkspaceAudit, countOpenAuditIssues } from '../model/audit-summary.js';
+import {
+  renderWorkspaceAuditPanelHtml,
+  renderWorkspaceAuditListHtml,
+} from '../components/workspace-audit-panel.js';
 
 const canvas = document.getElementById('studioCanvas');
 const lensSelect = document.getElementById('lensSelect');
@@ -21,6 +26,7 @@ const newWsBtn = document.getElementById('newWsBtn');
 const openWsBtn = document.getElementById('openWsBtn');
 const saveWsBtn = document.getElementById('saveWsBtn');
 const verifyWsBtn = document.getElementById('verifyWsBtn');
+const auditWsBtn = document.getElementById('auditWsBtn');
 const closeWsBtn = document.getElementById('closeWsBtn');
 
 const cdcPopoverBtn = document.getElementById('cdcPopoverBtn');
@@ -50,11 +56,15 @@ const welcomeDiscoveredWrap = document.getElementById('welcomeDiscoveredWrap');
 const welcomeDiscoveredList = document.getElementById('welcomeDiscoveredList');
 
 const tabInspectorBtn = document.getElementById('tabInspectorBtn');
+const tabAuditBtn = document.getElementById('tabAuditBtn');
+const auditBadgeCount = document.getElementById('auditBadgeCount');
 const tabLiveBtn = document.getElementById('tabLiveBtn');
 const liveBadgeCount = document.getElementById('liveBadgeCount');
 const panelInspector = document.getElementById('panelInspector');
+const panelAudit = document.getElementById('panelAudit');
 const panelLive = document.getElementById('panelLive');
 const studioInspectorHost = document.getElementById('studioInspectorHost');
+const studioAuditHost = document.getElementById('studioAuditHost');
 
 const diagCountEl = document.getElementById('diagCount');
 const diagSummaryEl = document.getElementById('diagSummary');
@@ -136,6 +146,19 @@ const state = {
   auditErrors: new Map(),
   functionInspectorTab: null,
   explainEpoch: 0,
+  workspaceAudit: {
+    loading: false,
+    mutating: false,
+    hasScanned: false,
+    error: '',
+    functions: [],
+    filter: 'all',
+    moduleFilter: '',
+    query: '',
+    includePrivate: false,
+    abortController: null,
+    lastWithMutations: false,
+  },
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -148,14 +171,76 @@ function announce(msg) {
 }
 
 function setRightTab(tab) {
-  state.activeRightTab = tab === 'live' ? 'live' : 'inspector';
-  const isInsp = state.activeRightTab === 'inspector';
+  const next = tab === 'live' || tab === 'audit' ? tab : 'inspector';
+  state.activeRightTab = next;
+  const isInsp = next === 'inspector';
+  const isAudit = next === 'audit';
+  const isLive = next === 'live';
+
   tabInspectorBtn.classList.toggle('active', isInsp);
   tabInspectorBtn.setAttribute('aria-selected', String(isInsp));
-  tabLiveBtn.classList.toggle('active', !isInsp);
-  tabLiveBtn.setAttribute('aria-selected', String(!isInsp));
   panelInspector.hidden = !isInsp;
-  panelLive.hidden = isInsp;
+
+  if (tabAuditBtn && panelAudit) {
+    tabAuditBtn.classList.toggle('active', isAudit);
+    tabAuditBtn.setAttribute('aria-selected', String(isAudit));
+    panelAudit.hidden = !isAudit;
+  }
+
+  tabLiveBtn.classList.toggle('active', isLive);
+  tabLiveBtn.setAttribute('aria-selected', String(isLive));
+  panelLive.hidden = !isLive;
+}
+
+function canRunWorkspaceAudit() {
+  return session.mode === 'bridge-telos' && session.bridgeAvailable && Boolean(session.dir);
+}
+
+function updateAuditBadge() {
+  if (!auditBadgeCount) return;
+  const openIssues = countOpenAuditIssues(summarizeWorkspaceAudit(state.workspaceAudit.functions));
+  auditBadgeCount.textContent = String(openIssues);
+  auditBadgeCount.classList.toggle('has-errors', openIssues > 0);
+}
+
+function renderWorkspaceAuditPanel() {
+  updateAuditBadge();
+  if (!studioAuditHost) return;
+  const wa = state.workspaceAudit;
+  studioAuditHost.innerHTML = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: canRunWorkspaceAudit(),
+    workspaceName: session.isOpen() ? (session.name || canvas.graph.title || '') : '',
+    loading: wa.loading,
+    mutating: wa.mutating,
+    error: wa.error,
+    functions: wa.functions,
+    hasScanned: wa.hasScanned,
+    filter: wa.filter,
+    moduleFilter: wa.moduleFilter,
+    query: wa.query,
+    includePrivate: wa.includePrivate,
+  });
+}
+
+function resetWorkspaceAudit({ preserveFilters = false } = {}) {
+  const wa = state.workspaceAudit;
+  if (wa.abortController) {
+    try { wa.abortController.abort(); } catch {}
+    wa.abortController = null;
+  }
+  wa.loading = false;
+  wa.mutating = false;
+  wa.hasScanned = false;
+  wa.error = '';
+  wa.functions = [];
+  wa.lastWithMutations = false;
+  if (!preserveFilters) {
+    wa.filter = 'all';
+    wa.moduleFilter = '';
+    wa.query = '';
+    wa.includePrivate = false;
+  }
+  renderWorkspaceAuditPanel();
 }
 
 function updateWorkspaceChrome() {
@@ -182,6 +267,14 @@ function updateWorkspaceChrome() {
   verifyWsBtn.title = canVerify
     ? 'Verify workspace with Z3 (telos ws verify · Ctrl+Shift+V)'
     : 'Open or create a local Telos workspace (Ctrl+O) to run Z3 verification';
+
+  if (auditWsBtn) {
+    const canAuditWs = canRunWorkspaceAudit();
+    auditWsBtn.disabled = !canAuditWs;
+    auditWsBtn.title = canAuditWs
+      ? 'Audit workspace contracts (Z3 explain & SpecAmbiguity dashboard)'
+      : 'Open a local Telos workspace to run Z3 Contract Audit';
+  }
 
   if (workspaceRailTitleEl) {
     workspaceRailTitleEl.textContent = open ? `Outline · ${canvas.graph.title}` : 'Workspace outline';
@@ -451,7 +544,7 @@ function renderModuleTree() {
 }
 
 // ---- Human-Intent Contract Audit (L1 Badges + L2 Inspector) ----
-function resetContractAudits() {
+function resetContractAudits({ preserveWorkspaceAuditFilters = false } = {}) {
   state.explainEpoch += 1;
   state.contractAudits.clear();
   state.moduleExplainLoaded.clear();
@@ -463,6 +556,7 @@ function resetContractAudits() {
   if (typeof canvas.clearContractAudits === 'function') {
     canvas.clearContractAudits();
   }
+  resetWorkspaceAudit({ preserveFilters: preserveWorkspaceAuditFilters });
 }
 
 function getInspectedTargetNode() {
@@ -578,6 +672,20 @@ async function fetchSingleFnExplain(fnNode, { withMutations = false, forceRefres
       if (typeof canvas.mergeContractAudits === 'function') {
         canvas.mergeContractAudits(new Map([[fnNode.id, fnAudit]]));
       }
+      if (state.workspaceAudit.hasScanned) {
+        const idx = state.workspaceAudit.functions.findIndex(
+          (f) =>
+            f &&
+            f.module_name === modName &&
+            ((fnAudit.fn_id && f.fn_id === fnAudit.fn_id) ||
+              (fnAudit.fn_name && f.fn_name === fnAudit.fn_name))
+        );
+        if (idx >= 0) {
+          const nextEntry = fnAudit.module_name ? fnAudit : { ...fnAudit, module_name: modName };
+          state.workspaceAudit.functions[idx] = nextEntry;
+          renderWorkspaceAuditPanel();
+        }
+      }
       if (withMutations) {
         const amb = Array.isArray(fnAudit.ambiguity_questions) ? fnAudit.ambiguity_questions.length : 0;
         announce(
@@ -658,6 +766,156 @@ async function handlePinBehavior(fnNode, question) {
     renderStudioInspector();
     announce(`Pin error: ${err.message}`);
   }
+}
+
+async function runWorkspaceAudit({ withMutations = false, forceRefresh = false } = {}) {
+  if (!canRunWorkspaceAudit()) {
+    renderWorkspaceAuditPanel();
+    announce('Open a local Telos workspace to run Z3 Contract Audit.');
+    return;
+  }
+
+  if (withMutations && session.isDirty(canvas.graph)) {
+    const saved = await handleSaveWorkspace();
+    if (!saved) return;
+  }
+
+  const wa = state.workspaceAudit;
+  if (wa.abortController) {
+    try { wa.abortController.abort(); } catch {}
+    wa.abortController = null;
+  }
+
+  const ac = new AbortController();
+  wa.abortController = ac;
+  const epoch = state.explainEpoch;
+
+  wa.loading = !withMutations;
+  wa.mutating = Boolean(withMutations);
+  wa.error = '';
+  wa.lastWithMutations = Boolean(withMutations);
+  renderWorkspaceAuditPanel();
+  announce(
+    withMutations
+      ? 'Auditing workspace contracts with mutations (Z3 + ORC LLJIT)…'
+      : 'Scanning workspace contracts…'
+  );
+
+  try {
+    const res = await session.explainWorkspaceSummary({
+      includePrivate: wa.includePrivate,
+      withMutations,
+      forceRefresh,
+      signal: ac.signal,
+    });
+    if (ac.signal.aborted || epoch !== state.explainEpoch || wa.abortController !== ac) return;
+
+    if (res && res.ok) {
+      const fns = Array.isArray(res.functions) ? res.functions : [];
+      wa.functions = fns;
+      wa.hasScanned = true;
+      wa.error = '';
+      if (wa.moduleFilter && !fns.some((fn) => fn && fn.module_name === wa.moduleFilter)) {
+        wa.moduleFilter = '';
+      }
+
+      // Group audited functions by module and sync into canvas badges + inspector cache
+      const byMod = new Map();
+      for (const fn of fns) {
+        if (!fn || typeof fn !== 'object') continue;
+        const modName = typeof fn.module_name === 'string' ? fn.module_name : '';
+        if (!modName) continue;
+        if (!byMod.has(modName)) byMod.set(modName, []);
+        byMod.get(modName).push(fn);
+      }
+      for (const [modName, modFns] of byMod.entries()) {
+        applyExplainFunctions(modName, modFns, { preserveMutations: !withMutations && !forceRefresh });
+      }
+      renderStudioInspector();
+
+      const summary = summarizeWorkspaceAudit(fns);
+      const openIssues = countOpenAuditIssues(summary);
+      announce(
+        withMutations
+          ? `Workspace mutation audit complete: ${fns.length} function(s), ${summary.surviving_ambiguities} open SpecAmbiguity issue(s)`
+          : `Workspace scan complete: ${fns.length} function(s), ${openIssues} needing audit`
+      );
+    } else {
+      wa.error = res?.error || 'Workspace contract audit failed';
+      announce(`Workspace audit failed: ${wa.error}`);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError' || ac.signal.aborted || epoch !== state.explainEpoch) return;
+    wa.error = err?.message || 'Workspace contract audit error';
+    announce(`Workspace audit error: ${wa.error}`);
+  } finally {
+    if (wa.abortController === ac) {
+      wa.abortController = null;
+    }
+    if (epoch === state.explainEpoch && wa.abortController === null) {
+      wa.loading = false;
+      wa.mutating = false;
+      renderWorkspaceAuditPanel();
+    }
+  }
+}
+
+function jumpToAuditedFunction(modName, fnId) {
+  if (!modName && !fnId) return;
+  const g = canvas.graph;
+  let modId = modName && g.nodes.has(`mod:${modName}`) ? `mod:${modName}` : null;
+  if (!modId && modName) {
+    const modNode = g.getChildren(null).find((n) => n.kind === 'module' && n.title === modName);
+    if (modNode) modId = modNode.id;
+  }
+
+  const fnAudit =
+    state.workspaceAudit.functions.find(
+      (f) =>
+        f &&
+        f.module_name === modName &&
+        ((fnId && f.fn_id === fnId) || (fnId && f.fn_name === fnId))
+    ) || null;
+
+  let fnNodeId = resolveFnNodeIdForExplain(modName, fnAudit || { fn_id: fnId, fn_name: fnId });
+  if (!fnNodeId && modId && fnId) {
+    const exact = `${modId}::${fnId}`;
+    if (g.nodes.has(exact)) fnNodeId = exact;
+  }
+
+  if (fnNodeId && fnAudit) {
+    const prev = state.contractAudits.get(fnNodeId);
+    if (!prev || fnAudit.mutations_audited || !prev.mutations_audited) {
+      state.contractAudits.set(fnNodeId, fnAudit);
+      state.auditErrors.delete(fnNodeId);
+      if (typeof canvas.mergeContractAudits === 'function') {
+        canvas.mergeContractAudits(new Map([[fnNodeId, fnAudit]]));
+      }
+    }
+  }
+
+  if (modId && g.canDrillInto(modId) && canvas.scopeId !== modId) {
+    canvas.drillInto(modId);
+  }
+
+  if (fnNodeId && g.nodes.has(fnNodeId)) {
+    canvas._selectedNodeIds = new Set([fnNodeId]);
+    canvas._selectedNodeId = fnNodeId;
+    canvas._selectedEdgeId = null;
+    canvas._selectedBlockId = null;
+    canvas._render();
+    if (typeof canvas._emitSelection === 'function') {
+      canvas._emitSelection();
+    }
+    canvas.highlightNode(fnNodeId, 1800);
+  }
+
+  state.functionInspectorTab = 'audit';
+  setRightTab('inspector');
+  renderModuleTree();
+  renderPalette();
+  renderStudioInspector();
+  announce(`Jumped to ${modName ? `${modName}::` : ''}${fnAudit?.fn_name || fnId}`);
 }
 
 function syncContractAuditForCurrentView() {
@@ -936,6 +1194,7 @@ function applyLoadedGraph(graph) {
   renderPalette();
   renderModuleTree();
   renderStudioInspector();
+  renderWorkspaceAuditPanel();
   renderDiagnostics('Workspace loaded. Click Verify Z3 to prove contracts & bounds.', '');
   updateTelemetry();
   syncContractAuditForCurrentView();
@@ -996,7 +1255,7 @@ function startWorkspaceWatch(dir) {
       .map((n) => n.id);
 
     session.name = nextGraph.title;
-    resetContractAudits();
+    resetContractAudits({ preserveWorkspaceAuditFilters: true });
     canvas.setGraph(nextGraph);
     session.markSaved(canvas.graph);
     const changedMods = Array.isArray(data.changedModules) ? data.changedModules : [];
@@ -1094,7 +1353,7 @@ async function handleSaveWorkspace() {
     }
     state.diagnostics = [];
     canvas.setDiagnostics([]);
-    resetContractAudits();
+    resetContractAudits({ preserveWorkspaceAuditFilters: true });
     renderDiagnostics(`Saved ${(res.savedFiles || []).join(', ')}`, 'ok');
     updateTelemetry();
     syncContractAuditForCurrentView();
@@ -1134,7 +1393,7 @@ async function handleVerifyWorkspace() {
       }
     }
     session.markSaved(canvas.graph);
-    resetContractAudits();
+    resetContractAudits({ preserveWorkspaceAuditFilters: true });
     canvas._render();
     renderModuleTree();
     renderStudioInspector();
@@ -1430,7 +1689,79 @@ for (const lens of listLenses()) {
 }
 
 tabInspectorBtn.addEventListener('click', () => setRightTab('inspector'));
+if (tabAuditBtn) tabAuditBtn.addEventListener('click', () => setRightTab('audit'));
 tabLiveBtn.addEventListener('click', () => setRightTab('live'));
+
+if (studioAuditHost) {
+  studioAuditHost.addEventListener('click', (e) => {
+    const actBtn = e.target.closest('[data-wa-act]');
+    if (actBtn) {
+      const act = actBtn.getAttribute('data-wa-act');
+      if (act === 'scan') {
+        runWorkspaceAudit({ withMutations: false, forceRefresh: state.workspaceAudit.hasScanned });
+      } else if (act === 'scan-mutations') {
+        runWorkspaceAudit({ withMutations: true, forceRefresh: false });
+      } else if (act === 'retry') {
+        runWorkspaceAudit({ withMutations: state.workspaceAudit.lastWithMutations, forceRefresh: true });
+      }
+      return;
+    }
+
+    const filterBtn = e.target.closest('[data-wa-filter]');
+    if (filterBtn) {
+      const nextFilter = filterBtn.getAttribute('data-wa-filter') || 'all';
+      if (state.workspaceAudit.filter !== nextFilter) {
+        state.workspaceAudit.filter = nextFilter;
+        renderWorkspaceAuditPanel();
+      }
+      return;
+    }
+
+    const jumpBtn = e.target.closest('[data-wa-jump-fn]');
+    if (jumpBtn) {
+      const modName = jumpBtn.getAttribute('data-wa-jump-mod') || '';
+      const fnId = jumpBtn.getAttribute('data-wa-jump-fn') || '';
+      jumpToAuditedFunction(modName, fnId);
+    }
+  });
+
+  studioAuditHost.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target.matches('[data-wa-toggle="include-private"]')) {
+      state.workspaceAudit.includePrivate = Boolean(target.checked);
+      if (canRunWorkspaceAudit() && state.workspaceAudit.hasScanned) {
+        runWorkspaceAudit({ withMutations: state.workspaceAudit.lastWithMutations, forceRefresh: false });
+      } else {
+        renderWorkspaceAuditPanel();
+      }
+      return;
+    }
+    if (target.matches('[data-wa-module="1"]')) {
+      state.workspaceAudit.moduleFilter = target.value || '';
+      renderWorkspaceAuditPanel();
+    }
+  });
+
+  studioAuditHost.addEventListener('input', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element) || !target.matches('[data-wa-query="1"]')) return;
+    state.workspaceAudit.query = target.value || '';
+    const listEl = studioAuditHost.querySelector('[data-wa-list="1"]');
+    if (listEl) {
+      listEl.innerHTML = renderWorkspaceAuditListHtml({
+        bridgeAvailable: canRunWorkspaceAudit(),
+        loading: state.workspaceAudit.loading,
+        mutating: state.workspaceAudit.mutating,
+        functions: state.workspaceAudit.functions,
+        hasScanned: state.workspaceAudit.hasScanned,
+        filter: state.workspaceAudit.filter,
+        moduleFilter: state.workspaceAudit.moduleFilter,
+        query: state.workspaceAudit.query,
+      });
+    }
+  });
+}
 
 cdcPopoverBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -1531,6 +1862,19 @@ welcomeOpenFileBtn.addEventListener('click', handleOpenBrowserJson);
 
 saveWsBtn.addEventListener('click', () => handleSaveWorkspace());
 verifyWsBtn.addEventListener('click', () => handleVerifyWorkspace());
+if (auditWsBtn) {
+  auditWsBtn.addEventListener('click', () => {
+    setRightTab('audit');
+    if (
+      canRunWorkspaceAudit() &&
+      !state.workspaceAudit.hasScanned &&
+      !state.workspaceAudit.loading &&
+      !state.workspaceAudit.mutating
+    ) {
+      runWorkspaceAudit({ withMutations: false });
+    }
+  });
+}
 closeWsBtn.addEventListener('click', () => handleCloseWorkspace());
 
 const loadSample = ({ skipHistory = false } = {}) => {
@@ -1542,6 +1886,7 @@ const loadSample = ({ skipHistory = false } = {}) => {
   session.dir = '';
   session.name = ds.title || lensSelect.value;
   state.showingSample = true;
+  resetContractAudits();
   canvas.setGraph(ds);
   session.markSaved(canvas.graph);
   renderPalette();
@@ -1758,6 +2103,7 @@ if (initialDrill) state.pendingDrill = initialDrill;
 setConnectionUI('disconnected', 'Offline');
 renderAgents();
 renderFeed();
+renderWorkspaceAuditPanel();
 
 (async function boot() {
   const bridge = await session.detectBridge();
@@ -1813,6 +2159,7 @@ renderFeed();
     sseUrlInput.value = initialStream;
     session.mode = 'live-cdc';
     session.name = 'Live CDC workspace';
+    resetContractAudits();
     canvas.setGraph({ lens: lensSelect.value, title: 'Live CDC workspace', nodes: [], edges: [] });
     state.showingSample = false;
     renderPalette();
@@ -1826,6 +2173,7 @@ renderFeed();
     startSimulation();
   } else if (startWelcome) {
     session.closeWorkspace();
+    resetContractAudits();
     canvas.setGraph({ lens: lensSelect.value, title: 'No workspace', nodes: [], edges: [] });
     renderPalette();
     renderModuleTree();
