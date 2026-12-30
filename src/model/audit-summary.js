@@ -21,8 +21,13 @@ const STRENGTH_ORDER = Object.freeze({
  * @returns {'vacuous' | 'tautological' | 'partial' | 'unconstrained' | 'strong'}
  */
 export function normalizeStrength(raw) {
-  const s = String(raw ?? '').trim().toLowerCase();
+  if (typeof raw !== 'string') return 'unconstrained';
+  const s = raw.trim().toLowerCase();
   return Object.prototype.hasOwnProperty.call(STRENGTH_ORDER, s) ? s : 'unconstrained';
+}
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
@@ -110,13 +115,13 @@ export function sortWorkspaceAuditFunctions(functions = []) {
       if (ambB !== ambA) return ambB - ambA;
     }
 
-    const modA = String(a.module_name || '');
-    const modB = String(b.module_name || '');
-    if (modA !== modB) return modA.localeCompare(modB);
+    const modA = typeof a.module_name === 'string' ? a.module_name : '';
+    const modB = typeof b.module_name === 'string' ? b.module_name : '';
+    if (modA !== modB) return compareCodeUnits(modA, modB);
 
-    const fnA = String(a.fn_name || a.fn_id || '');
-    const fnB = String(b.fn_name || b.fn_id || '');
-    return fnA.localeCompare(fnB);
+    const fnA = typeof a.fn_name === 'string' ? a.fn_name : (typeof a.fn_id === 'string' ? a.fn_id : '');
+    const fnB = typeof b.fn_name === 'string' ? b.fn_name : (typeof b.fn_id === 'string' ? b.fn_id : '');
+    return compareCodeUnits(fnA, fnB);
   });
   return list;
 }

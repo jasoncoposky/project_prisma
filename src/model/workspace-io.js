@@ -277,6 +277,7 @@ export class WorkspaceSession {
     maxRejected = undefined,
     maxMutants = undefined,
     forceRefresh = false,
+    signal = undefined,
   } = {}) {
     if (this.mode !== 'bridge-telos' || !this.bridgeAvailable || !this.dir) {
       return { ok: false, error: 'Workspace Audit requires an open local Telos workspace via Studio Bridge.' };
@@ -292,11 +293,14 @@ export class WorkspaceSession {
     if (maxMutants !== undefined) body.maxMutants = maxMutants;
     if (forceRefresh) body.forceRefresh = true;
 
-    const res = await fetch(`${this.apiBase}/api/explain/workspace`, {
+    const fetchInit = {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-    });
+    };
+    if (signal) fetchInit.signal = signal;
+
+    const res = await fetch(`${this.apiBase}/api/explain/workspace`, fetchInit);
     const data = await res.json();
     if (!res.ok && data.ok !== false) {
       return { ok: false, error: data.error || `Workspace explain failed (HTTP ${res.status})` };

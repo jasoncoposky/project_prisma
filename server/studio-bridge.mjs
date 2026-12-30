@@ -326,6 +326,12 @@ export function createStudioBridgeServer({
   // In-memory LRU cache for POST /api/explain and POST /api/explain/workspace responses
   const EXPLAIN_CACHE_MAX = 128;
   const explainCache = new Map();
+  let explainGlobalEpoch = 0;
+  const explainDirEpochs = new Map();
+
+  function getExplainEpoch(wsDir) {
+    return `${explainGlobalEpoch}:${explainDirEpochs.get(wsDir) || 0}`;
+  }
 
   function makeExplainCacheKey(
     wsDir,
@@ -363,13 +369,96 @@ export function createStudioBridgeServer({
 
   function invalidateExplainCache(wsDir = null) {
     if (!wsDir) {
+      explainGlobalEpoch += 1;
       explainCache.clear();
       return;
     }
+    explainDirEpochs.set(wsDir, (explainDirEpochs.get(wsDir) || 0) + 1);
     for (const [k, entry] of Array.from(explainCache.entries())) {
       if (entry.wsDir === wsDir) {
         explainCache.delete(k);
       }
+    }
+  }
+
+  async function handleExplainRoute(req, res, { mode = 'explain' } = {}) {
+    try {
+      const body = await readJsonBody(req);
+      const rawDir = body.workspaceDir ?? body.dir;
+      const safe = resolveSafePath(realRoot, rawDir);
+      if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+
+      const wsDir = safe.resolved;
+      const manifestPath = path.join(wsDir, 'telos.workspace.json');
+      if (!fs.existsSync(manifestPath)) {
+        return sendJson(res, 404, { ok: false, error: `No telos.workspace.json found in ${wsDir}` });
+      }
+
+      const isWorkspace = mode === 'workspace';
+      const allowFnFilter = !isWorkspace;
+      const moduleName = typeof body.module === 'string' ? body.module.trim() : '';
+      const fnName = allowFnFilter && typeof body.fn === 'string' ? body.fn.trim() : '';
+      const includePrivate = Boolean(body.includePrivate);
+      const withMutations = Boolean(body.withMutations);
+      const forceRefresh = Boolean(body.forceRefresh);
+      const maxExamples = clampOptionalInt(body.maxExamples, 0, 64);
+      const maxRejected = clampOptionalInt(body.maxRejected, 0, 64);
+      const explicitMaxMutants = clampOptionalInt(body.maxMutants, 1, 128);
+      const maxMutants = explicitMaxMutants !== null ? explicitMaxMutants : (isWorkspace && withMutations ? 8 : null);
+
+      const cacheKey = makeExplainCacheKey(wsDir, {
+        mode,
+        moduleName,
+        fnName,
+        includePrivate,
+        withMutations,
+        maxExamples,
+        maxRejected,
+        maxMutants,
+      });
+      if (!forceRefresh) {
+        const cached = getExplainCache(cacheKey);
+        if (cached) {
+          return sendJson(res, 200, { ...cached, cached: true });
+        }
+      }
+
+      const reqEpoch = getExplainEpoch(wsDir);
+      const args = ['ws', 'explain', '--dir', wsDir];
+      if (moduleName) args.push('--module', moduleName);
+      if (fnName) args.push('--fn', fnName);
+      if (includePrivate) args.push('--include-private');
+      if (withMutations) args.push('--with-mutations');
+      if (maxExamples !== null) args.push('--max-examples', String(maxExamples));
+      if (maxRejected !== null) args.push('--max-rejected', String(maxRejected));
+      if (maxMutants !== null) args.push('--max-mutants', String(maxMutants));
+      args.push('--json');
+
+      const run = await execFilePromise(telosBin, args, {
+        timeout: withMutations ? (isWorkspace ? 300000 : 180000) : 120000,
+      });
+      const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
+      if (!parsed) {
+        return sendJson(res, 500, {
+          ok: false,
+          error: `telos ws explain produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`,
+        });
+      }
+      if (!parsed.ok) {
+        const errMsg = String(parsed.error || 'telos ws explain failed');
+        const status = /not found|unknown|invalid/i.test(errMsg) ? 400 : 500;
+        return sendJson(res, status, { ok: false, ...parsed, error: errMsg });
+      }
+
+      const responsePayload = isWorkspace
+        ? { ok: true, ...parsed, summary: summarizeWorkspaceAudit(Array.isArray(parsed.functions) ? parsed.functions : []) }
+        : { ok: true, ...parsed };
+      if (getExplainEpoch(wsDir) === reqEpoch) {
+        setExplainCache(cacheKey, wsDir, responsePayload);
+      }
+      return sendJson(res, 200, { ...responsePayload, cached: false });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
     }
   }
 
@@ -889,150 +978,12 @@ export function createStudioBridgeServer({
 
     // Human-Intent Contract Audit (`telos ws explain --json`) with in-memory LRU cache
     if (req.method === 'POST' && pathname === '/api/explain') {
-      try {
-        const body = await readJsonBody(req);
-        const rawDir = body.workspaceDir ?? body.dir;
-        const safe = resolveSafePath(realRoot, rawDir);
-        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
-
-        const wsDir = safe.resolved;
-        const manifestPath = path.join(wsDir, 'telos.workspace.json');
-        if (!fs.existsSync(manifestPath)) {
-          return sendJson(res, 404, { ok: false, error: `No telos.workspace.json found in ${wsDir}` });
-        }
-
-        const moduleName = typeof body.module === 'string' ? body.module.trim() : '';
-        const fnName = typeof body.fn === 'string' ? body.fn.trim() : '';
-        const includePrivate = Boolean(body.includePrivate);
-        const withMutations = Boolean(body.withMutations);
-        const forceRefresh = Boolean(body.forceRefresh);
-        const maxExamples = clampOptionalInt(body.maxExamples, 0, 64);
-        const maxRejected = clampOptionalInt(body.maxRejected, 0, 64);
-        const maxMutants = clampOptionalInt(body.maxMutants, 1, 128);
-
-        const cacheKey = makeExplainCacheKey(wsDir, {
-          mode: 'explain',
-          moduleName,
-          fnName,
-          includePrivate,
-          withMutations,
-          maxExamples,
-          maxRejected,
-          maxMutants,
-        });
-        if (!forceRefresh) {
-          const cached = getExplainCache(cacheKey);
-          if (cached) {
-            return sendJson(res, 200, { ...cached, cached: true });
-          }
-        }
-
-        const args = ['ws', 'explain', '--dir', wsDir];
-        if (moduleName) args.push('--module', moduleName);
-        if (fnName) args.push('--fn', fnName);
-        if (includePrivate) args.push('--include-private');
-        if (withMutations) args.push('--with-mutations');
-        if (maxExamples !== null) args.push('--max-examples', String(maxExamples));
-        if (maxRejected !== null) args.push('--max-rejected', String(maxRejected));
-        if (maxMutants !== null) args.push('--max-mutants', String(maxMutants));
-        args.push('--json');
-
-        const run = await execFilePromise(telosBin, args, {
-          timeout: withMutations ? 180000 : 120000,
-        });
-        const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
-        if (!parsed) {
-          return sendJson(res, 500, {
-            ok: false,
-            error: `telos ws explain produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`,
-          });
-        }
-        if (!parsed.ok) {
-          const errMsg = String(parsed.error || 'telos ws explain failed');
-          const status = /not found|unknown|invalid/i.test(errMsg) ? 400 : 500;
-          return sendJson(res, status, { ok: false, ...parsed, error: errMsg });
-        }
-
-        const responsePayload = { ok: true, ...parsed };
-        setExplainCache(cacheKey, wsDir, responsePayload);
-        return sendJson(res, 200, { ...responsePayload, cached: false });
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
+      return handleExplainRoute(req, res, { mode: 'explain' });
     }
 
     // Workspace-wide Contract Audit summary (`telos ws explain --json` + aggregated summary)
     if (req.method === 'POST' && pathname === '/api/explain/workspace') {
-      try {
-        const body = await readJsonBody(req);
-        const rawDir = body.workspaceDir ?? body.dir;
-        const safe = resolveSafePath(realRoot, rawDir);
-        if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
-
-        const wsDir = safe.resolved;
-        const manifestPath = path.join(wsDir, 'telos.workspace.json');
-        if (!fs.existsSync(manifestPath)) {
-          return sendJson(res, 404, { ok: false, error: `No telos.workspace.json found in ${wsDir}` });
-        }
-
-        const moduleName = typeof body.module === 'string' ? body.module.trim() : '';
-        const includePrivate = Boolean(body.includePrivate);
-        const withMutations = Boolean(body.withMutations);
-        const forceRefresh = Boolean(body.forceRefresh);
-        const maxExamples = clampOptionalInt(body.maxExamples, 0, 64);
-        const maxRejected = clampOptionalInt(body.maxRejected, 0, 64);
-        const explicitMaxMutants = clampOptionalInt(body.maxMutants, 1, 128);
-        const maxMutants = explicitMaxMutants !== null ? explicitMaxMutants : (withMutations ? 8 : null);
-
-        const cacheKey = makeExplainCacheKey(wsDir, {
-          mode: 'workspace',
-          moduleName,
-          fnName: '',
-          includePrivate,
-          withMutations,
-          maxExamples,
-          maxRejected,
-          maxMutants,
-        });
-        if (!forceRefresh) {
-          const cached = getExplainCache(cacheKey);
-          if (cached) {
-            return sendJson(res, 200, { ...cached, cached: true });
-          }
-        }
-
-        const args = ['ws', 'explain', '--dir', wsDir];
-        if (moduleName) args.push('--module', moduleName);
-        if (includePrivate) args.push('--include-private');
-        if (withMutations) args.push('--with-mutations');
-        if (maxExamples !== null) args.push('--max-examples', String(maxExamples));
-        if (maxRejected !== null) args.push('--max-rejected', String(maxRejected));
-        if (maxMutants !== null) args.push('--max-mutants', String(maxMutants));
-        args.push('--json');
-
-        const run = await execFilePromise(telosBin, args, {
-          timeout: withMutations ? 300000 : 120000,
-        });
-        const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
-        if (!parsed) {
-          return sendJson(res, 500, {
-            ok: false,
-            error: `telos ws explain produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`,
-          });
-        }
-        if (!parsed.ok) {
-          const errMsg = String(parsed.error || 'telos ws explain failed');
-          const status = /not found|unknown|invalid/i.test(errMsg) ? 400 : 500;
-          return sendJson(res, status, { ok: false, ...parsed, error: errMsg });
-        }
-
-        const summary = summarizeWorkspaceAudit(Array.isArray(parsed.functions) ? parsed.functions : []);
-        const responsePayload = { ok: true, ...parsed, summary };
-        setExplainCache(cacheKey, wsDir, responsePayload);
-        return sendJson(res, 200, { ...responsePayload, cached: false });
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
+      return handleExplainRoute(req, res, { mode: 'workspace' });
     }
 
     // Transactional Pin Current Behavior: inserts (test "test:pin_..." ...), verifies with Z3, rolls back atomically on error

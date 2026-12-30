@@ -392,6 +392,7 @@ test('audit-summary normalizes strengths, summarizes workspace metrics, counts o
   assert.equal(normalizeStrength('mystery'), 'unconstrained');
   assert.equal(normalizeStrength(null), 'unconstrained');
   assert.equal(normalizeStrength(undefined), 'unconstrained');
+  assert.equal(normalizeStrength(Object.create(null)), 'unconstrained');
 
   // 2. Empty list & null
   const emptySummary = summarizeWorkspaceAudit([]);
@@ -607,6 +608,19 @@ test(
       assert.equal(lithos2.data.cached, true);
       assert.deepEqual(lithos2.data.summary, lithos1.data.summary);
 
+      // 3b. forceRefresh: true bypasses warm cache
+      const lithosForced = await jsonPost(devBaseUrl, '/api/explain/workspace', {
+        workspaceDir: LITHOS_TELOS_DIR,
+        module: 'lithos_lease',
+        includePrivate: true,
+        withMutations: false,
+        forceRefresh: true,
+      });
+      assert.equal(lithosForced.status, 200);
+      assert.equal(lithosForced.data.ok, true);
+      assert.equal(lithosForced.data.cached, false);
+      assert.deepEqual(lithosForced.data.summary, lithos1.data.summary);
+
       // 4. Cache keys between /api/explain and /api/explain/workspace do not collide
       const fnExplain = await jsonPost(devBaseUrl, '/api/explain', {
         workspaceDir: LITHOS_TELOS_DIR,
@@ -619,6 +633,11 @@ test(
       assert.equal('summary' in fnExplain.data, false);
 
       // 5. Temp workspace with clamp_pos + withMutations via WorkspaceSession.explainWorkspaceSummary
+      const offlineSession = new WorkspaceSession({ apiBase: tmpBaseUrl });
+      const offlineRes = await offlineSession.explainWorkspaceSummary();
+      assert.equal(offlineRes.ok, false);
+      assert.match(offlineRes.error, /Studio Bridge/i);
+
       const session = new WorkspaceSession({ apiBase: tmpBaseUrl });
       await session.detectBridge();
       await session.openLocalWorkspace(wsDir);
