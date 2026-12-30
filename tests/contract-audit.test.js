@@ -823,6 +823,10 @@ test('renderWorkspaceAuditPanelHtml renders KPI tiles, stacked kill-rate bar, se
   assert.ok(totalPct > 95 && totalPct <= 100, `expected stacked widths to sum to <= 100%, got ${totalPct}`);
 
   // Severity order in rendered triage list: vacuous -> partial -> unconstrained -> strong
+  assert.ok(html.includes('data-wa-list="1" role="region"'), 'triage list host should use role="region"');
+  assert.ok(html.includes('<ul class="wa-fn-items"'), 'populated triage rows should be wrapped in <ul class="wa-fn-items">');
+  assert.ok(html.includes('<li class="wa-fn-item"><button'), 'each triage row button should be inside <li class="wa-fn-item">');
+  assert.ok(!html.includes('role="listitem"'), 'buttons must not override native button role with role="listitem"');
   const idxVac = html.indexOf('data-wa-jump-fn="fn:vac"');
   const idxPart = html.indexOf('data-wa-jump-fn="fn:part"');
   const idxUncon = html.indexOf('data-wa-jump-fn="fn:uncon"');

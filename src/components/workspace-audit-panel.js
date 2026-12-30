@@ -186,7 +186,7 @@ export function renderWorkspaceAuditListHtml({
     }</div>`;
   }
 
-  return sorted
+  const itemsHtml = sorted
     .map((fn) => {
       const modName = typeof fn.module_name === 'string' ? fn.module_name : '';
       const fnId = typeof fn.fn_id === 'string' && fn.fn_id ? fn.fn_id : (typeof fn.fn_name === 'string' ? fn.fn_name : '');
@@ -198,10 +198,9 @@ export function renderWorkspaceAuditListHtml({
         : `Jump to ${modName ? `${modName}::` : ''}${displayName}`;
 
       return `
-        <button
+        <li class="wa-fn-item"><button
           type="button"
           class="wa-fn-row"
-          role="listitem"
           data-wa-jump-mod="${esc(modName)}"
           data-wa-jump-fn="${esc(fnId)}"
           data-wa-strength="${esc(meta.tier)}"
@@ -215,10 +214,12 @@ export function renderWorkspaceAuditListHtml({
             <span class="wa-mod-pill">${esc(modName || 'workspace')}</span>
             <span class="wa-fn-metric tone-${esc(metric.tone)}">${esc(metric.text)}</span>
           </span>
-        </button>
+        </button></li>
       `;
     })
     .join('');
+
+  return `<ul class="wa-fn-items" aria-label="Audited functions">${itemsHtml}</ul>`;
 }
 
 /**
@@ -442,7 +443,7 @@ export function renderWorkspaceAuditPanelHtml({
         </div>
       </div>
 
-      <div class="wa-fn-list" data-wa-list="1" role="list" aria-label="Audited functions">
+      <div class="wa-fn-list" data-wa-list="1" role="region" aria-label="Audited functions">
         ${listHtml}
       </div>
     </div>

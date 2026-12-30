@@ -1987,6 +1987,17 @@ prisma-canvas {
   flex-direction: column;
   gap: 6px;
 }
+.wa-fn-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wa-fn-item {
+  display: block;
+}
 .wa-fn-row {
   width: 100%;
   display: flex;
