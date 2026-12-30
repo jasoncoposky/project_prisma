@@ -1049,7 +1049,7 @@ prisma-canvas {
 /* Right Rail Tabs, Inspector Host & Diagnostics */
 .right-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: auto auto minmax(0, 1fr);
   border-bottom: 1px solid var(--studio-border);
   background: #0d1320;
   flex-shrink: 0;
@@ -1059,7 +1059,9 @@ prisma-canvas {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 10px 6px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px 7px;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
@@ -1809,6 +1811,10 @@ prisma-canvas {
 .wa-private-toggle input {
   accent-color: var(--studio-cyan);
   margin: 0;
+}
+.wa-private-toggle:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .wa-error-banner {
   display: flex;

@@ -51,12 +51,14 @@ function computeKillBarSegments(summary) {
   if (denom <= 0) {
     return { contract: 0, test: 0, surviving: 0 };
   }
-  const contract = Math.min(100, Math.floor((c / denom) * 1000) / 10);
-  const remAfterContract = Math.max(0, Math.floor((100 - contract) * 10) / 10);
-  const test = Math.min(remAfterContract, Math.floor((t / denom) * 1000) / 10);
-  const remAfterTest = Math.max(0, Math.floor((100 - contract - test) * 10) / 10);
-  const surviving = Math.min(remAfterTest, Math.floor((s / denom) * 1000) / 10);
-  return { contract, test, surviving };
+  const contractTenths = Math.min(1000, Math.floor((c * 1000) / denom));
+  const testTenths = Math.min(1000 - contractTenths, Math.floor((t * 1000) / denom));
+  const survivingTenths = Math.min(1000 - contractTenths - testTenths, Math.floor((s * 1000) / denom));
+  return {
+    contract: contractTenths / 10,
+    test: testTenths / 10,
+    surviving: survivingTenths / 10,
+  };
 }
 
 /**

@@ -734,6 +734,7 @@ async function handlePinBehavior(fnNode, question) {
       module: modNode.title,
       testSexpr: question.suggested_test_sexpr,
     });
+    state.suppressWatchUntil = Math.max(state.suppressWatchUntil, Date.now() + 2500);
     if (epoch !== state.explainEpoch) return;
     state.fnPinningMutant.delete(fnNode.id);
 
@@ -760,11 +761,17 @@ async function handlePinBehavior(fnNode, question) {
     // Re-run Contract Audit with mutations automatically
     await fetchSingleFnExplain(fnNode, { withMutations: true, forceRefresh: true });
   } catch (err) {
+    state.suppressWatchUntil = Math.max(state.suppressWatchUntil, Date.now() + 2500);
     if (epoch !== state.explainEpoch) return;
     state.fnPinningMutant.delete(fnNode.id);
     state.auditErrors.set(fnNode.id, err.message || 'Pinning behavior failed');
     renderStudioInspector();
     announce(`Pin error: ${err.message}`);
+  } finally {
+    if (epoch === state.explainEpoch && state.fnPinningMutant.has(fnNode.id)) {
+      state.suppressWatchUntil = Math.max(state.suppressWatchUntil, Date.now() + 2500);
+      state.fnPinningMutant.delete(fnNode.id);
+    }
   }
 }
 
@@ -811,7 +818,35 @@ async function runWorkspaceAudit({ withMutations = false, forceRefresh = false }
     if (ac.signal.aborted || epoch !== state.explainEpoch || wa.abortController !== ac) return;
 
     if (res && res.ok) {
-      const fns = Array.isArray(res.functions) ? res.functions : [];
+      const rawFns = Array.isArray(res.functions) ? res.functions : [];
+      const preserveMutations = !withMutations && !forceRefresh;
+      let fns = rawFns;
+      if (preserveMutations) {
+        const prevByKey = new Map();
+        for (const prev of wa.functions) {
+          if (!prev || typeof prev !== 'object' || !prev.mutations_audited) continue;
+          const pm = typeof prev.module_name === 'string' ? prev.module_name : '';
+          if (prev.fn_id) prevByKey.set(`${pm}::id::${prev.fn_id}`, prev);
+          if (prev.fn_name) prevByKey.set(`${pm}::name::${prev.fn_name}`, prev);
+        }
+        fns = rawFns.map((fn) => {
+          if (!fn || typeof fn !== 'object' || fn.mutations_audited) return fn;
+          const modName = typeof fn.module_name === 'string' ? fn.module_name : '';
+          const prevWa =
+            (fn.fn_id && prevByKey.get(`${modName}::id::${fn.fn_id}`)) ||
+            (fn.fn_name && prevByKey.get(`${modName}::name::${fn.fn_name}`)) ||
+            null;
+          if (prevWa) return prevWa;
+          if (modName) {
+            const nodeId = resolveFnNodeIdForExplain(modName, fn);
+            const prevAudit = nodeId ? state.contractAudits.get(nodeId) : null;
+            if (prevAudit?.mutations_audited) {
+              return prevAudit.module_name ? prevAudit : { ...prevAudit, module_name: modName };
+            }
+          }
+          return fn;
+        });
+      }
       wa.functions = fns;
       wa.hasScanned = true;
       wa.error = '';
@@ -829,7 +864,7 @@ async function runWorkspaceAudit({ withMutations = false, forceRefresh = false }
         byMod.get(modName).push(fn);
       }
       for (const [modName, modFns] of byMod.entries()) {
-        applyExplainFunctions(modName, modFns, { preserveMutations: !withMutations && !forceRefresh });
+        applyExplainFunctions(modName, modFns, { preserveMutations });
       }
       renderStudioInspector();
 
@@ -894,27 +929,24 @@ function jumpToAuditedFunction(modName, fnId) {
     }
   }
 
+  state.functionInspectorTab = 'audit';
+  setRightTab('inspector');
+
+  let navigated = false;
   if (modId && g.canDrillInto(modId) && canvas.scopeId !== modId) {
-    canvas.drillInto(modId);
+    navigated = canvas.drillInto(modId) || navigated;
   }
 
   if (fnNodeId && g.nodes.has(fnNodeId)) {
-    canvas._selectedNodeIds = new Set([fnNodeId]);
-    canvas._selectedNodeId = fnNodeId;
-    canvas._selectedEdgeId = null;
-    canvas._selectedBlockId = null;
-    canvas._render();
-    if (typeof canvas._emitSelection === 'function') {
-      canvas._emitSelection();
-    }
+    navigated = canvas.selectNode(fnNodeId) || navigated;
     canvas.highlightNode(fnNodeId, 1800);
   }
 
-  state.functionInspectorTab = 'audit';
-  setRightTab('inspector');
-  renderModuleTree();
-  renderPalette();
-  renderStudioInspector();
+  if (!navigated) {
+    renderModuleTree();
+    renderPalette();
+    renderStudioInspector();
+  }
   announce(`Jumped to ${modName ? `${modName}::` : ''}${fnAudit?.fn_name || fnId}`);
 }
 
@@ -1230,7 +1262,7 @@ function startWorkspaceWatch(dir) {
 
   es.addEventListener('workspace_changed', (ev) => {
     if (state.wsWatchSource !== es) return;
-    if (Date.now() < state.suppressWatchUntil) return;
+    if (state.fnPinningMutant.size > 0 || Date.now() < state.suppressWatchUntil) return;
     let data;
     try {
       data = JSON.parse(ev.data);
@@ -1694,6 +1726,7 @@ tabLiveBtn.addEventListener('click', () => setRightTab('live'));
 
 if (studioAuditHost) {
   studioAuditHost.addEventListener('click', (e) => {
+    if (!(e.target instanceof Element)) return;
     const actBtn = e.target.closest('[data-wa-act]');
     if (actBtn) {
       const act = actBtn.getAttribute('data-wa-act');

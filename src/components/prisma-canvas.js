@@ -1776,6 +1776,18 @@ export class PrismaCanvas extends HTMLElement {
     this._render();
   }
 
+  selectNode(nodeId) {
+    if (!nodeId || !this._graph.nodes.has(nodeId)) return false;
+    this._selectedNodeIds = new Set([nodeId]);
+    this._selectedNodeId = nodeId;
+    this._selectedEdgeId = null;
+    this._selectedBlockId = null;
+    this._pendingWire = null;
+    this._render();
+    this._emitSelection();
+    return true;
+  }
+
   selectAll() {
     const nodes = this._graph.getChildren(this._scopeId);
     this._selectedNodeIds = new Set(nodes.map((n) => n.id));
