@@ -1,0 +1,134 @@
+/**
+ * Shared Workspace Contract Audit summary, strength normalization, and sorting helpers.
+ *
+ * Pure zero-dependency ESM — imported by both Node (`server/studio-bridge.mjs`)
+ * and browser Studio components (`src/live/studio.js`, `src/components/workspace-audit-panel.js`).
+ */
+
+const STRENGTH_ORDER = Object.freeze({
+  vacuous: 0,
+  tautological: 1,
+  partial: 2,
+  unconstrained: 3,
+  strong: 4,
+});
+
+/**
+ * Normalizes a raw Telos contract strength string into one of the five canonical tiers.
+ * Unknown, empty, or non-string values default to `'unconstrained'`.
+ *
+ * @param {unknown} raw
+ * @returns {'vacuous' | 'tautological' | 'partial' | 'unconstrained' | 'strong'}
+ */
+export function normalizeStrength(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(STRENGTH_ORDER, s) ? s : 'unconstrained';
+}
+
+/**
+ * Aggregates workspace-level contract strength counts and mutation-testing metrics
+ * across a list of `telos ws explain --json` function reports.
+ *
+ * Only non-null plain object entries are counted so `total_functions` always matches
+ * the sum of `counts`.
+ *
+ * @param {Array<object>} [functions=[]]
+ */
+export function summarizeWorkspaceAudit(functions = []) {
+  const counts = {
+    strong: 0,
+    partial: 0,
+    unconstrained: 0,
+    vacuous: 0,
+    tautological: 0,
+  };
+  let totalFunctions = 0;
+  let mutationsAudited = false;
+  let totalMutants = 0;
+  let killedByContract = 0;
+  let killedByTest = 0;
+  let survivingAmbiguities = 0;
+
+  if (Array.isArray(functions)) {
+    for (const fn of functions) {
+      if (!fn || typeof fn !== 'object' || Array.isArray(fn)) continue;
+      totalFunctions += 1;
+      counts[normalizeStrength(fn.strength)] += 1;
+
+      if (fn.mutations_audited) mutationsAudited = true;
+
+      const fnMutants = Number(fn.total_mutants);
+      if (Number.isFinite(fnMutants) && fnMutants > 0) totalMutants += fnMutants;
+
+      const fnKilledContract = Number(fn.killed_by_contract);
+      if (Number.isFinite(fnKilledContract) && fnKilledContract > 0) killedByContract += fnKilledContract;
+
+      const fnKilledTest = Number(fn.killed_by_test);
+      if (Number.isFinite(fnKilledTest) && fnKilledTest > 0) killedByTest += fnKilledTest;
+
+      if (Array.isArray(fn.ambiguity_questions)) {
+        survivingAmbiguities += fn.ambiguity_questions.length;
+      }
+    }
+  }
+
+  const killed = killedByContract + killedByTest;
+  const killRatePct = totalMutants > 0 ? Math.round((killed / totalMutants) * 1000) / 10 : null;
+
+  return {
+    total_functions: totalFunctions,
+    counts,
+    mutations_audited: mutationsAudited,
+    total_mutants: totalMutants,
+    killed_by_contract: killedByContract,
+    killed_by_test: killedByTest,
+    surviving_ambiguities: survivingAmbiguities,
+    kill_rate_pct: killRatePct,
+  };
+}
+
+/**
+ * Returns a new sorted array of function audit reports ordered by severity:
+ * `vacuous` -> `tautological` -> `partial` (descending by `ambiguity_questions.length`)
+ * -> `unconstrained` -> `strong`, then `module_name` ascending, then `fn_name` ascending.
+ *
+ * @param {Array<object>} [functions=[]]
+ * @returns {Array<object>}
+ */
+export function sortWorkspaceAuditFunctions(functions = []) {
+  if (!Array.isArray(functions)) return [];
+  const list = functions.filter((fn) => fn && typeof fn === 'object' && !Array.isArray(fn));
+  list.sort((a, b) => {
+    const sa = normalizeStrength(a.strength);
+    const sb = normalizeStrength(b.strength);
+    const rankDiff = STRENGTH_ORDER[sa] - STRENGTH_ORDER[sb];
+    if (rankDiff !== 0) return rankDiff;
+
+    if (sa === 'partial') {
+      const ambA = Array.isArray(a.ambiguity_questions) ? a.ambiguity_questions.length : 0;
+      const ambB = Array.isArray(b.ambiguity_questions) ? b.ambiguity_questions.length : 0;
+      if (ambB !== ambA) return ambB - ambA;
+    }
+
+    const modA = String(a.module_name || '');
+    const modB = String(b.module_name || '');
+    if (modA !== modB) return modA.localeCompare(modB);
+
+    const fnA = String(a.fn_name || a.fn_id || '');
+    const fnB = String(b.fn_name || b.fn_id || '');
+    return fnA.localeCompare(fnB);
+  });
+  return list;
+}
+
+/**
+ * Counts open contract-audit issues (`vacuous + tautological + partial`) for badge display.
+ *
+ * @param {object | null | undefined} summary
+ * @returns {number}
+ */
+export function countOpenAuditIssues(summary) {
+  const c = summary?.counts;
+  if (!c || typeof c !== 'object') return 0;
+  return (Number(c.vacuous) || 0) + (Number(c.tautological) || 0) + (Number(c.partial) || 0);
+}
