@@ -2029,6 +2029,12 @@ prisma-canvas {
   gap: 6px;
   min-width: 0;
 }
+.wa-fn-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .wa-fn-name {
   font-family: var(--studio-mono);
   font-size: 11.5px;
@@ -2114,6 +2120,236 @@ prisma-canvas {
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+/* Trusted Computing Base (TCB) Assumption Summary, Badges & Expanded Detail */
+.audit-tcb-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--studio-canvas);
+  border: 1px solid var(--studio-border);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.audit-tcb-pill--opaque {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.1), rgba(11, 15, 23, 0.94));
+}
+.audit-tcb-pill--contracted {
+  border-color: rgba(56, 189, 248, 0.36);
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.09), rgba(11, 15, 23, 0.94));
+}
+.audit-tcb-pill--pure {
+  border-color: rgba(16, 185, 129, 0.32);
+}
+.audit-tcb-pill-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--studio-muted);
+  white-space: nowrap;
+}
+.audit-tcb-pill-val {
+  font-family: var(--studio-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--studio-ink);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audit-tcb-pill--opaque .audit-tcb-pill-val { color: #fcd34d; }
+.audit-tcb-pill--contracted .audit-tcb-pill-val { color: #bae6fd; }
+.audit-tcb-pill--pure .audit-tcb-pill-val { color: #86efac; }
+
+.audit-tcb-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-family: var(--studio-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.audit-tcb-badge--opaque {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.audit-tcb-badge--contracted {
+  background: rgba(56, 189, 248, 0.15);
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.audit-tcb-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: -1px;
+  padding: 4px 9px;
+  border-radius: 0 0 8px 8px;
+  border: 1px solid var(--studio-border);
+  border-top-style: dashed;
+  background: #0d1320;
+  color: var(--studio-muted);
+  font-family: var(--studio-mono);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+}
+.audit-tcb-toggle:hover {
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  border-color: var(--studio-border-strong);
+}
+.wa-fn-item:has(.audit-tcb-toggle) .wa-fn-row {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.wa-fn-item.is-expanded .audit-tcb-toggle {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  color: #bae6fd;
+}
+.audit-tcb-caret {
+  font-size: 9.5px;
+  line-height: 1;
+}
+
+.audit-tcb-detail {
+  margin-top: -1px;
+  padding: 8px 9px;
+  border-radius: 0 0 8px 8px;
+  border: 1px solid var(--studio-border);
+  background: #090d16;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audit-tcb-heading {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--studio-muted);
+}
+.audit-tcb-empty {
+  font-size: 11px;
+  color: #86efac;
+  line-height: 1.4;
+}
+.audit-tcb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audit-tcb-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--studio-rail);
+  border: 1px solid rgba(37, 50, 74, 0.85);
+}
+.audit-tcb-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.audit-tcb-symbol {
+  font-family: var(--studio-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audit-tcb-status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-family: var(--studio-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.audit-tcb-status--contracted {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.42);
+}
+.audit-tcb-status--opaque {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.audit-tcb-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--studio-mono);
+  font-size: 10px;
+  color: var(--studio-muted);
+}
+.audit-tcb-kind {
+  color: #93c5fd;
+  word-break: break-word;
+}
+.audit-tcb-origin {
+  color: var(--studio-muted);
+  word-break: break-word;
+}
+.audit-tcb-clauses {
+  margin: 2px 0 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--studio-ink);
+}
+.audit-tcb-clauses li {
+  word-break: break-word;
+}
+.audit-tcb-clauses.is-sexpr {
+  font-family: var(--studio-mono);
+  font-size: 10px;
+  color: #cbd5e1;
+}
+.audit-tcb-no-clauses {
+  font-size: 10.5px;
+  color: var(--studio-muted);
+  font-style: italic;
 }
 
 .diag-section { flex-shrink: 0; max-height: 220px; padding-bottom: 6px; border-bottom: 1px solid var(--studio-border); }
@@ -2208,7 +2444,8 @@ prisma-canvas {
   .ca-audit-btn,
   .ca-pin-btn,
   .wa-chip,
-  .wa-fn-row {
+  .wa-fn-row,
+  .audit-tcb-toggle {
     transition-duration: 0.01ms !important;
   }
   .ca-spinner {

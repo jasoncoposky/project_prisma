@@ -7,6 +7,7 @@
 
 import {
   normalizeStrength,
+  inspectFunctionTcb,
   summarizeWorkspaceAudit,
   sortWorkspaceAuditFunctions,
 } from '../model/audit-summary.js';
@@ -24,7 +25,91 @@ function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-const VALID_FILTERS = new Set(['all', 'needs-audit', 'strong', 'unconstrained']);
+const VALID_FILTERS = new Set(['all', 'needs-audit', 'strong', 'unconstrained', 'tcb']);
+
+function matchesExpandedKey(expandedKey, modName, fnId, displayName) {
+  if (typeof expandedKey !== 'string' || !expandedKey) return false;
+  if (expandedKey === `${modName}::${fnId}`) return true;
+  if (displayName && expandedKey === `${modName}::${displayName}`) return true;
+  if (fnId && expandedKey === fnId) return true;
+  return false;
+}
+
+function renderTcbAssumptionsDetail(tcb) {
+  const assumptions = Array.isArray(tcb?.assumptions) ? tcb.assumptions : [];
+  if (assumptions.length === 0) {
+    const total = Number(tcb?.total) || 0;
+    const msg =
+      total > 0
+        ? `${total} external TCB assumption(s) (${Number(tcb?.contracted) || 0} contracted · ${Number(tcb?.uncontracted) || 0} opaque).`
+        : 'None — 100% pure verified Telos.';
+    return `
+      <div class="audit-tcb-detail" data-wa-tcb-detail="1">
+        <div class="audit-tcb-heading">Trusted Computing Base Assumptions</div>
+        <div class="${total > 0 ? 'audit-tcb-no-clauses' : 'audit-tcb-empty'}">${esc(msg)}</div>
+      </div>
+    `;
+  }
+
+  const itemsHtml = assumptions
+    .map((entry) => {
+      const kind = entry.kind === 'fn_ptr'
+        ? 'fn_ptr'
+        : (typeof entry.kind === 'string' && entry.kind.trim() ? entry.kind.trim() : 'extern');
+      const symbol = typeof entry.symbol === 'string' && entry.symbol.trim()
+        ? entry.symbol.trim()
+        : '(unknown)';
+      const cName = typeof entry.c_name === 'string' ? entry.c_name.trim() : '';
+      const viaFn = typeof entry.via_fn === 'string' ? entry.via_fn.trim() : '';
+      const isDirect = Boolean(entry.is_direct);
+      const hasContract = entry.has_contract === true;
+      const kindLabel = kind === 'extern' && cName ? `extern (${cName})` : kind;
+      const originLabel = isDirect ? 'direct' : (viaFn ? `via ${viaFn}` : 'transitive');
+      const statusLabel = hasContract ? 'CONTRACTED' : 'OPAQUE';
+      const statusTone = hasContract ? 'contracted' : 'opaque';
+
+      const engClauses = Array.isArray(entry.ensures_english)
+        ? entry.ensures_english.filter((c) => typeof c === 'string' && c.trim())
+        : [];
+      const sexprClauses = Array.isArray(entry.ensures_sexpr)
+        ? entry.ensures_sexpr.filter((c) => typeof c === 'string' && c.trim())
+        : [];
+      const clauses = engClauses.length > 0 ? engClauses : sexprClauses;
+      const clausesAreSexpr = engClauses.length === 0 && sexprClauses.length > 0;
+
+      return `
+        <li class="audit-tcb-item">
+          <div class="audit-tcb-item-head">
+            <code class="audit-tcb-symbol">${esc(symbol)}</code>
+            <span class="audit-tcb-status audit-tcb-status--${statusTone}">${statusLabel}</span>
+          </div>
+          <div class="audit-tcb-item-meta">
+            <span class="audit-tcb-kind">${esc(kindLabel)}</span>
+            <span class="audit-tcb-origin">${esc(originLabel)}</span>
+          </div>
+          ${
+            clauses.length > 0
+              ? `<ul class="audit-tcb-clauses${clausesAreSexpr ? ' is-sexpr' : ''}">${clauses
+                  .map((clause) => `<li>${esc(clause)}</li>`)
+                  .join('')}</ul>`
+              : `<div class="audit-tcb-no-clauses">${
+                  hasContract
+                    ? 'Assumed boundary contract postcondition'
+                    : 'No assumed postcondition (uncontracted boundary)'
+                }</div>`
+          }
+        </li>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="audit-tcb-detail" data-wa-tcb-detail="1">
+      <div class="audit-tcb-heading">Trusted Computing Base Assumptions</div>
+      <ul class="audit-tcb-list" aria-label="Trusted Computing Base Assumptions">${itemsHtml}</ul>
+    </div>
+  `;
+}
 
 function normalizeFilter(raw) {
   return typeof raw === 'string' && VALID_FILTERS.has(raw) ? raw : 'all';
@@ -83,13 +168,17 @@ export function filterWorkspaceAuditFunctions(
     if (!fn || typeof fn !== 'object' || Array.isArray(fn)) continue;
 
     if (activeFilter !== 'all') {
-      const s = normalizeStrength(fn.strength);
-      if (activeFilter === 'needs-audit') {
-        if (s !== 'vacuous' && s !== 'tautological' && s !== 'partial') continue;
-      } else if (activeFilter === 'strong') {
-        if (s !== 'strong') continue;
-      } else if (activeFilter === 'unconstrained') {
-        if (s !== 'unconstrained') continue;
+      if (activeFilter === 'tcb') {
+        if (inspectFunctionTcb(fn).total === 0) continue;
+      } else {
+        const s = normalizeStrength(fn.strength);
+        if (activeFilter === 'needs-audit') {
+          if (s !== 'vacuous' && s !== 'tautological' && s !== 'partial') continue;
+        } else if (activeFilter === 'strong') {
+          if (s !== 'strong') continue;
+        } else if (activeFilter === 'unconstrained') {
+          if (s !== 'unconstrained') continue;
+        }
       }
     }
 
@@ -102,9 +191,17 @@ export function filterWorkspaceAuditFunctions(
       const fnName = typeof fn.fn_name === 'string' ? fn.fn_name.toLowerCase() : '';
       const fnId = typeof fn.fn_id === 'string' ? fn.fn_id.toLowerCase() : '';
       const fnMod = typeof fn.module_name === 'string' ? fn.module_name.toLowerCase() : '';
-      if (!fnName.includes(needle) && !fnId.includes(needle) && !fnMod.includes(needle)) {
-        continue;
+      let matched = fnName.includes(needle) || fnId.includes(needle) || fnMod.includes(needle);
+      if (!matched) {
+        const tcb = inspectFunctionTcb(fn);
+        matched = tcb.assumptions.some((a) => {
+          const sym = typeof a.symbol === 'string' ? a.symbol.toLowerCase() : '';
+          const cn = typeof a.c_name === 'string' ? a.c_name.toLowerCase() : '';
+          const via = typeof a.via_fn === 'string' ? a.via_fn.toLowerCase() : '';
+          return sym.includes(needle) || cn.includes(needle) || via.includes(needle);
+        });
       }
+      if (!matched) continue;
     }
 
     out.push(fn);
@@ -159,6 +256,7 @@ export function renderWorkspaceAuditListHtml({
   filter = 'all',
   moduleFilter = '',
   query = '',
+  expandedKey = '',
 } = {}) {
   const safeFns = Array.isArray(functions)
     ? functions.filter((fn) => fn && typeof fn === 'object' && !Array.isArray(fn))
@@ -193,14 +291,33 @@ export function renderWorkspaceAuditListHtml({
       const modName = typeof fn.module_name === 'string' ? fn.module_name : '';
       const fnId = typeof fn.fn_id === 'string' && fn.fn_id ? fn.fn_id : (typeof fn.fn_name === 'string' ? fn.fn_name : '');
       const displayName = typeof fn.fn_name === 'string' && fn.fn_name ? fn.fn_name : fnId || '(unnamed)';
+      const rowKey = `${modName}::${fnId}`;
+      const isExpanded = matchesExpandedKey(expandedKey, modName, fnId, displayName);
       const meta = strengthMeta(fn.strength);
       const metric = formatRowMetric(fn);
+      const tcb = inspectFunctionTcb(fn);
+      const opaqueCountForTitle = Math.max(
+        tcb.uncontracted,
+        Number.isFinite(Number(fn.tcb_uncontracted_count)) && Number(fn.tcb_uncontracted_count) > 0
+          ? Number(fn.tcb_uncontracted_count)
+          : 0
+      );
+      const tcbBadgeHtml =
+        tcb.total > 0
+          ? `<span class="audit-tcb-badge ${
+              tcb.hasOpaque ? 'audit-tcb-badge--opaque' : 'audit-tcb-badge--contracted'
+            }" title="${esc(
+              tcb.hasOpaque
+                ? `${tcb.total} TCB assumption(s) (${opaqueCountForTitle} opaque/uncontracted)`
+                : `${tcb.total} contracted TCB assumption(s)`
+            )}">TCB: ${tcb.total}</span>`
+          : '';
       const titleHint = fn.strength_reason
         ? `${modName ? `${modName}::` : ''}${displayName} — ${fn.strength_reason}`
         : `Jump to ${modName ? `${modName}::` : ''}${displayName}`;
 
       return `
-        <li class="wa-fn-item"><button
+        <li class="wa-fn-item${isExpanded ? ' is-expanded' : ''}"><button
           type="button"
           class="wa-fn-row"
           data-wa-jump-mod="${esc(modName)}"
@@ -210,13 +327,28 @@ export function renderWorkspaceAuditListHtml({
         >
           <span class="wa-fn-top">
             <span class="wa-fn-name">${esc(displayName)}</span>
-            <span class="wa-strength-pill tone-${esc(meta.tone)}">${esc(meta.label)}</span>
+            <span class="wa-fn-pills">
+              ${tcbBadgeHtml}
+              <span class="wa-strength-pill tone-${esc(meta.tone)}">${esc(meta.label)}</span>
+            </span>
           </span>
           <span class="wa-fn-meta">
             <span class="wa-mod-pill">${esc(modName || 'workspace')}</span>
             <span class="wa-fn-metric tone-${esc(metric.tone)}">${esc(metric.text)}</span>
           </span>
-        </button></li>
+        </button>${
+          tcb.total > 0
+            ? `<button
+                type="button"
+                class="audit-tcb-toggle"
+                data-wa-expand="${esc(rowKey)}"
+                aria-expanded="${isExpanded ? 'true' : 'false'}"
+              >
+                <span class="audit-tcb-caret" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
+                <span>TCB assumptions (${tcb.total})</span>
+              </button>`
+            : ''
+        }${isExpanded ? renderTcbAssumptionsDetail(tcb) : ''}</li>
       `;
     })
     .join('');
@@ -242,6 +374,7 @@ export function renderWorkspaceAuditPanelHtml({
   moduleFilter = '',
   query = '',
   includePrivate = false,
+  expandedKey = '',
 } = {}) {
   const safeFns = Array.isArray(functions)
     ? functions.filter((fn) => fn && typeof fn === 'object' && !Array.isArray(fn))
@@ -260,6 +393,16 @@ export function renderWorkspaceAuditPanelHtml({
   const vacTautCount = summary.counts.vacuous + summary.counts.tautological;
   const killRateDisplay = summary.kill_rate_pct === null ? '—' : `${summary.kill_rate_pct}%`;
   const segs = computeKillBarSegments(summary);
+  const tcbFootprintText =
+    summary.tcb_total_assumptions > 0
+      ? `${summary.tcb_contracted_assumptions} contracted · ${summary.tcb_uncontracted_assumptions} opaque`
+      : '0 external assumptions';
+  const tcbPillTone =
+    summary.tcb_uncontracted_assumptions > 0
+      ? 'audit-tcb-pill--opaque'
+      : summary.tcb_total_assumptions > 0
+        ? 'audit-tcb-pill--contracted'
+        : 'audit-tcb-pill--pure';
 
   const modules = Array.from(
     new Set(
@@ -274,6 +417,7 @@ export function renderWorkspaceAuditPanelHtml({
     { key: 'needs-audit', label: 'Needs Audit', count: openCount },
     { key: 'strong', label: 'Strong', count: summary.counts.strong },
     { key: 'unconstrained', label: 'Unconstrained', count: summary.counts.unconstrained },
+    { key: 'tcb', label: 'TCB', count: summary.tcb_functions },
   ];
 
   const listHtml = renderWorkspaceAuditListHtml({
@@ -285,6 +429,7 @@ export function renderWorkspaceAuditPanelHtml({
     filter: activeFilter,
     moduleFilter,
     query,
+    expandedKey,
   });
 
   return `
@@ -404,8 +549,18 @@ export function renderWorkspaceAuditPanelHtml({
         </div>
       </div>
 
+      <div
+        class="audit-tcb-pill ${tcbPillTone}"
+        data-wa-tcb-summary="1"
+        role="status"
+        aria-label="TCB Footprint: ${esc(tcbFootprintText)}"
+      >
+        <span class="audit-tcb-pill-label">TCB Footprint</span>
+        <span class="audit-tcb-pill-val">${esc(tcbFootprintText)}</span>
+      </div>
+
       <div class="wa-filters">
-        <div class="wa-chip-row" role="group" aria-label="Filter by contract strength">
+        <div class="wa-chip-row" role="group" aria-label="Filter by contract strength or TCB">
           ${filterChips
             .map(
               (chip) => `
@@ -413,6 +568,7 @@ export function renderWorkspaceAuditPanelHtml({
               type="button"
               class="wa-chip${activeFilter === chip.key ? ' active' : ''}"
               data-wa-filter="${esc(chip.key)}"
+              data-audit-filter="${esc(chip.key)}"
               aria-pressed="${activeFilter === chip.key ? 'true' : 'false'}"
             >
               <span>${esc(chip.label)}</span>

@@ -409,6 +409,10 @@ test('audit-summary normalizes strengths, summarizes workspace metrics, counts o
     killed_by_test: 0,
     surviving_ambiguities: 0,
     kill_rate_pct: null,
+    tcb_functions: 0,
+    tcb_total_assumptions: 0,
+    tcb_contracted_assumptions: 0,
+    tcb_uncontracted_assumptions: 0,
   });
   assert.deepEqual(summarizeWorkspaceAudit(null), emptySummary);
   assert.equal(countOpenAuditIssues(emptySummary), 0);
@@ -599,6 +603,10 @@ test(
       assert.ok(lithos1.data.summary.counts.strong >= 1);
       assert.equal(lithos1.data.summary.mutations_audited, false);
       assert.equal(lithos1.data.summary.kill_rate_pct, null);
+      assert.equal(lithos1.data.summary.tcb_functions, 0);
+      assert.equal(lithos1.data.summary.tcb_total_assumptions, 0);
+      assert.equal(lithos1.data.summary.tcb_contracted_assumptions, 0);
+      assert.equal(lithos1.data.summary.tcb_uncontracted_assumptions, 0);
 
       // 3. Second identical call hits LRU cache with identical summary
       const lithos2 = await jsonPost(devBaseUrl, '/api/explain/workspace', {
@@ -915,4 +923,398 @@ test('renderWorkspaceAuditPanelHtml renders KPI tiles, stacked kill-rate bar, se
   assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;fn&quot;)&lt;/script&gt;'));
   assert.ok(xssHtml.includes('data-wa-act="retry"'));
   assert.ok(xssHtml.includes('ca-spinner'), 'mutating state should show spinner');
+});
+
+test('summarizeWorkspaceAudit aggregates TCB assumptions, preserves legacy defaults, and handles malformed payloads safely', () => {
+  // 1. Legacy payload without any tcb_* fields defaults all 4 counters to 0
+  const legacySummary = summarizeWorkspaceAudit([
+    { module_name: 'pure_mod', fn_name: 'add_u32', strength: 'strong' },
+    { module_name: 'pure_mod', fn_name: 'clamp_pos', strength: 'partial' },
+  ]);
+  assert.equal(legacySummary.tcb_functions, 0);
+  assert.equal(legacySummary.tcb_total_assumptions, 0);
+  assert.equal(legacySummary.tcb_contracted_assumptions, 0);
+  assert.equal(legacySummary.tcb_uncontracted_assumptions, 0);
+
+  // 2. Mixed G2 TCB payloads: pure, contracted-only, mixed contracted+opaque, count-only fallback, and malformed
+  const mixed = summarizeWorkspaceAudit([
+    {
+      module_name: 'pure_mod',
+      fn_id: 'fn:pure_helper',
+      fn_name: 'pure_helper',
+      strength: 'strong',
+      tcb_direct_count: 0,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [],
+    },
+    {
+      module_name: 'hipaa_ffi',
+      fn_id: 'fn:redact_wrapper',
+      fn_name: 'redact_wrapper',
+      strength: 'strong',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 1,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:redact_c',
+          c_name: 'c_redact_range',
+          module_name: 'hipaa_ffi',
+          via_fn: 'fn:redact_wrapper',
+          is_direct: true,
+          has_contract: true,
+          ensures_english: ['result == 0'],
+          ensures_sexpr: ['(eq (var result) (i32 0))'],
+        },
+        {
+          kind: 'fn_ptr',
+          symbol: 'audit_cb',
+          c_name: '',
+          module_name: 'hipaa_ffi',
+          via_fn: 'fn:audit_helper',
+          is_direct: false,
+          has_contract: true,
+          ensures_english: ['result >= 0'],
+          ensures_sexpr: ['(gte (var result) (i64 0))'],
+        },
+      ],
+    },
+    {
+      module_name: 'codec_ffi',
+      fn_id: 'fn:hash_and_sign',
+      fn_name: 'hash_and_sign',
+      strength: 'unconstrained',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 1,
+      tcb_uncontracted_count: 1,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:blake3',
+          c_name: 'c_blake3_hash',
+          module_name: 'codec_ffi',
+          via_fn: 'fn:hash_and_sign',
+          is_direct: true,
+          has_contract: false,
+          ensures_english: [],
+          ensures_sexpr: [],
+        },
+        {
+          kind: 'extern',
+          symbol: 'ext:sign_c',
+          c_name: 'c_ed25519_sign',
+          module_name: 'codec_ffi',
+          via_fn: 'fn:sign_helper',
+          is_direct: false,
+          has_contract: true,
+          ensures_english: ['result == 0'],
+          ensures_sexpr: ['(eq (var result) (i32 0))'],
+        },
+      ],
+    },
+    {
+      // Count-only payload without tcb_assumptions array
+      module_name: 'legacy_counts',
+      fn_id: 'fn:count_only',
+      fn_name: 'count_only',
+      strength: 'strong',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 2,
+      tcb_uncontracted_count: 1,
+    },
+    {
+      // Malformed tcb_assumptions (non-array and mixed garbage entries) must not throw
+      module_name: 'malformed_a',
+      fn_id: 'fn:bad_non_array',
+      fn_name: 'bad_non_array',
+      strength: 'unconstrained',
+      tcb_assumptions: 'not-an-array',
+    },
+    {
+      module_name: 'malformed_b',
+      fn_id: 'fn:bad_entries',
+      fn_name: 'bad_entries',
+      strength: 'unconstrained',
+      tcb_assumptions: [null, 42, 'oops', ['nested'], { kind: 'extern', symbol: 'ext:raw', has_contract: false }],
+    },
+  ]);
+
+  assert.equal(mixed.total_functions, 6);
+  assert.equal(mixed.tcb_functions, 4);
+  assert.equal(mixed.tcb_total_assumptions, 8);
+  assert.equal(mixed.tcb_contracted_assumptions, 5);
+  assert.equal(mixed.tcb_uncontracted_assumptions, 3);
+});
+
+test('filterWorkspaceAuditFunctions supports filter="tcb" combined with moduleFilter and query (including TCB symbol/c_name)', () => {
+  const fns = [
+    {
+      module_name: 'pure_mod',
+      fn_id: 'fn:pure_add',
+      fn_name: 'pure_add',
+      strength: 'strong',
+      tcb_direct_count: 0,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [],
+    },
+    {
+      module_name: 'hipaa_ffi',
+      fn_id: 'fn:redact_wrapper',
+      fn_name: 'redact_wrapper',
+      strength: 'strong',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:redact_c',
+          c_name: 'c_redact_range',
+          module_name: 'hipaa_ffi',
+          via_fn: 'fn:redact_wrapper',
+          is_direct: true,
+          has_contract: true,
+          ensures_english: ['result == 0'],
+          ensures_sexpr: ['(eq (var result) (i32 0))'],
+        },
+      ],
+    },
+    {
+      module_name: 'codec_ffi',
+      fn_id: 'fn:digest_blake3',
+      fn_name: 'digest_blake3',
+      strength: 'unconstrained',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 1,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:blake3_hash',
+          c_name: 'lithos_ffi_blake3_hash',
+          module_name: 'codec_ffi',
+          via_fn: 'fn:digest_blake3',
+          is_direct: true,
+          has_contract: false,
+          ensures_english: [],
+          ensures_sexpr: [],
+        },
+      ],
+    },
+    {
+      // Legacy payload with omitted tcb_assumptions
+      module_name: 'codec_ffi',
+      fn_id: 'fn:legacy_pure',
+      fn_name: 'legacy_pure',
+      strength: 'strong',
+    },
+  ];
+
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'tcb' }).map((f) => f.fn_name),
+    ['redact_wrapper', 'digest_blake3']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'tcb', moduleFilter: 'hipaa_ffi' }).map((f) => f.fn_name),
+    ['redact_wrapper']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'tcb', query: 'c_redact_range' }).map((f) => f.fn_name),
+    ['redact_wrapper']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'tcb', query: 'EXT:BLAKE3' }).map((f) => f.fn_name),
+    ['digest_blake3']
+  );
+  assert.deepEqual(
+    filterWorkspaceAuditFunctions(fns, { filter: 'tcb', moduleFilter: 'codec_ffi', query: 'digest' }).map((f) => f.fn_name),
+    ['digest_blake3']
+  );
+});
+
+test('renderWorkspaceAuditPanelHtml renders TCB Footprint pill, TCB filter chip, opaque vs contracted badges, expanded assumptions, and escapes XSS', () => {
+  const fnsWithTcb = [
+    {
+      module_name: 'pure_mod',
+      fn_id: 'fn:pure_calc',
+      fn_name: 'pure_calc',
+      strength: 'strong',
+      tcb_direct_count: 0,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [],
+    },
+    {
+      module_name: 'hipaa_ffi',
+      fn_id: 'fn:redact_entry',
+      fn_name: 'redact_entry',
+      strength: 'strong',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 1,
+      tcb_uncontracted_count: 0,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:redact_c',
+          c_name: 'c_redact_range',
+          module_name: 'hipaa_ffi',
+          via_fn: 'fn:redact_wrapper',
+          is_direct: false,
+          has_contract: true,
+          ensures_english: ['result == 0', 'for all i in [off, (off + n)): buf[i] == 0'],
+          ensures_sexpr: ['(eq (var result) (i32 0))'],
+        },
+        {
+          kind: 'fn_ptr',
+          symbol: 'audit_cb',
+          c_name: '',
+          module_name: 'hipaa_ffi',
+          via_fn: 'fn:redact_entry',
+          is_direct: true,
+          has_contract: true,
+          ensures_english: [],
+          ensures_sexpr: ['(gte (var result) (i64 0))'],
+        },
+      ],
+    },
+    {
+      module_name: 'codec_ffi',
+      fn_id: 'fn:digest_blake3',
+      fn_name: 'digest_blake3',
+      strength: 'unconstrained',
+      tcb_direct_count: 1,
+      tcb_transitive_count: 0,
+      tcb_uncontracted_count: 1,
+      tcb_assumptions: [
+        {
+          kind: 'extern',
+          symbol: 'ext:blake3_raw',
+          c_name: 'c_blake3_raw',
+          module_name: 'codec_ffi',
+          via_fn: 'fn:digest_blake3',
+          is_direct: true,
+          has_contract: false,
+          ensures_english: [],
+          ensures_sexpr: [],
+        },
+      ],
+    },
+  ];
+
+  // 1. Header TCB Footprint pill, TCB filter chip, and per-row badges
+  const html = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    workspaceName: 'tcb_ws',
+    hasScanned: true,
+    functions: fnsWithTcb,
+    filter: 'all',
+    expandedKey: 'hipaa_ffi::fn:redact_entry',
+  });
+
+  // TCB Footprint summary pill (2 contracted · 1 opaque)
+  assert.ok(html.includes('audit-tcb-pill'), 'expected .audit-tcb-pill in header');
+  assert.ok(html.includes('TCB Footprint'), 'expected TCB Footprint label');
+  assert.ok(html.includes('2 contracted · 1 opaque'), 'expected contracted/opaque counts in summary pill');
+
+  // TCB filter chip with exact function count (2)
+  assert.ok(html.includes('data-audit-filter="tcb"'), 'expected data-audit-filter="tcb" chip');
+  assert.ok(html.includes('data-wa-filter="tcb"'), 'expected data-wa-filter="tcb" chip');
+  assert.match(html, /data-audit-filter="tcb"[\s\S]*?>\s*<span>TCB<\/span>\s*<span class="wa-chip-count">2<\/span>/);
+
+  // Per-row TCB badges: contracted (info) on redact_entry, opaque (amber) on digest_blake3, omitted on pure_calc
+  assert.ok(html.includes('audit-tcb-badge audit-tcb-badge--contracted'), 'expected contracted badge class');
+  assert.ok(html.includes('TCB: 2'), 'expected TCB: 2 badge on redact_entry');
+  assert.ok(html.includes('audit-tcb-badge audit-tcb-badge--opaque'), 'expected opaque badge class');
+  assert.ok(html.includes('TCB: 1'), 'expected TCB: 1 badge on digest_blake3');
+
+  // Pure function row must NOT contain a TCB badge
+  const pureRowStart = html.indexOf('data-wa-jump-fn="fn:pure_calc"');
+  const pureRowEnd = html.indexOf('</button>', pureRowStart);
+  assert.ok(pureRowStart > 0 && pureRowEnd > pureRowStart);
+  const pureRowHtml = html.slice(pureRowStart, pureRowEnd);
+  assert.ok(!pureRowHtml.includes('audit-tcb-badge'), 'pure Telos function must not show TCB badge');
+
+  // Expanded row detail for hipaa_ffi::fn:redact_entry
+  assert.ok(html.includes('Trusted Computing Base Assumptions'), 'expected expanded TCB section heading');
+  assert.ok(html.includes('audit-tcb-list'), 'expected semantic .audit-tcb-list');
+  assert.ok(html.includes('ext:redact_c'), 'expected extern symbol');
+  assert.ok(html.includes('extern (c_redact_range)'), 'expected extern with c_name');
+  assert.ok(html.includes('via fn:redact_wrapper'), 'expected transitive via_fn label');
+  assert.ok(html.includes('CONTRACTED'), 'expected CONTRACTED status badge');
+  assert.ok(html.includes('for all i in [off, (off + n)): buf[i] == 0'), 'expected English ensures clause');
+  assert.ok(html.includes('audit_cb'), 'expected fn_ptr symbol');
+  assert.ok(html.includes('fn_ptr'), 'expected fn_ptr kind');
+  assert.ok(html.includes('direct'), 'expected direct label');
+  assert.ok(html.includes('(gte (var result) (i64 0))'), 'expected sexpr fallback when ensures_english is empty');
+
+  // 2. Expanded opaque row shows OPAQUE badge
+  const opaqueExpandedHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    functions: fnsWithTcb,
+    expandedKey: 'codec_ffi::fn:digest_blake3',
+  });
+  assert.ok(opaqueExpandedHtml.includes('OPAQUE'), 'expected OPAQUE status badge on uncontracted extern');
+  assert.ok(opaqueExpandedHtml.includes('ext:blake3_raw'));
+  assert.ok(opaqueExpandedHtml.includes('extern (c_blake3_raw)'));
+
+  // 3. Pure workspace shows "0 external assumptions"
+  const pureWorkspaceHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    functions: [fnsWithTcb[0]],
+  });
+  assert.ok(pureWorkspaceHtml.includes('0 external assumptions'), 'expected 0 external assumptions on pure workspace');
+  assert.ok(!pureWorkspaceHtml.includes('audit-tcb-badge'), 'no TCB badges in pure workspace');
+
+  // 4. Filter="tcb" only displays functions with TCB assumptions
+  const tcbFilteredHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    functions: fnsWithTcb,
+    filter: 'tcb',
+  });
+  assert.ok(tcbFilteredHtml.includes('redact_entry'));
+  assert.ok(tcbFilteredHtml.includes('digest_blake3'));
+  assert.ok(!tcbFilteredHtml.includes('pure_calc'));
+
+  // 5. XSS escaping in symbol, c_name, via_fn, and ensures_english
+  const xssTcbHtml = renderWorkspaceAuditPanelHtml({
+    bridgeAvailable: true,
+    hasScanned: true,
+    expandedKey: 'evil_mod::fn:evil_tcb',
+    functions: [
+      {
+        module_name: 'evil_mod',
+        fn_id: 'fn:evil_tcb',
+        fn_name: 'evil_tcb',
+        strength: 'strong',
+        tcb_direct_count: 0,
+        tcb_transitive_count: 1,
+        tcb_uncontracted_count: 0,
+        tcb_assumptions: [
+          {
+            kind: 'extern',
+            symbol: '<script>alert("sym")</script>',
+            c_name: '<script>alert("cname")</script>',
+            module_name: 'evil_mod',
+            via_fn: '<img src=x onerror=alert("via")>',
+            is_direct: false,
+            has_contract: true,
+            ensures_english: ['<script>alert("ens")</script>'],
+            ensures_sexpr: [],
+          },
+        ],
+      },
+    ],
+  });
+  assert.ok(!xssTcbHtml.includes('<script>'), 'script tags in TCB fields must be HTML-escaped');
+  assert.ok(!xssTcbHtml.includes('<img src=x'), 'img tags in via_fn must be HTML-escaped');
+  assert.ok(xssTcbHtml.includes('&lt;script&gt;alert(&quot;sym&quot;)&lt;/script&gt;'));
+  assert.ok(xssTcbHtml.includes('&lt;script&gt;alert(&quot;cname&quot;)&lt;/script&gt;'));
+  assert.ok(xssTcbHtml.includes('&lt;script&gt;alert(&quot;ens&quot;)&lt;/script&gt;'));
+  assert.ok(xssTcbHtml.includes('&lt;img src=x onerror=alert(&quot;via&quot;)&gt;'));
 });

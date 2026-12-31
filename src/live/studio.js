@@ -156,6 +156,7 @@ const state = {
     moduleFilter: '',
     query: '',
     includePrivate: false,
+    expandedKey: '',
     abortController: null,
     lastWithMutations: false,
   },
@@ -219,6 +220,7 @@ function renderWorkspaceAuditPanel() {
     moduleFilter: wa.moduleFilter,
     query: wa.query,
     includePrivate: wa.includePrivate,
+    expandedKey: wa.expandedKey,
   });
 }
 
@@ -234,6 +236,7 @@ function resetWorkspaceAudit({ preserveFilters = false } = {}) {
   wa.error = '';
   wa.functions = [];
   wa.lastWithMutations = false;
+  wa.expandedKey = '';
   if (!preserveFilters) {
     wa.filter = 'all';
     wa.moduleFilter = '';
@@ -1740,11 +1743,37 @@ if (studioAuditHost) {
       return;
     }
 
-    const filterBtn = e.target.closest('[data-wa-filter]');
+    const filterBtn = e.target.closest('[data-wa-filter], [data-audit-filter]');
     if (filterBtn) {
-      const nextFilter = filterBtn.getAttribute('data-wa-filter') || 'all';
+      const nextFilter =
+        filterBtn.getAttribute('data-wa-filter') ||
+        filterBtn.getAttribute('data-audit-filter') ||
+        'all';
       if (state.workspaceAudit.filter !== nextFilter) {
         state.workspaceAudit.filter = nextFilter;
+        renderWorkspaceAuditPanel();
+      }
+      return;
+    }
+
+    const expandBtn = e.target.closest('[data-wa-expand]');
+    if (expandBtn) {
+      const key = expandBtn.getAttribute('data-wa-expand') || '';
+      state.workspaceAudit.expandedKey = state.workspaceAudit.expandedKey === key ? '' : key;
+      const listEl = studioAuditHost.querySelector('[data-wa-list="1"]');
+      if (listEl) {
+        listEl.innerHTML = renderWorkspaceAuditListHtml({
+          bridgeAvailable: canRunWorkspaceAudit(),
+          loading: state.workspaceAudit.loading,
+          mutating: state.workspaceAudit.mutating,
+          functions: state.workspaceAudit.functions,
+          hasScanned: state.workspaceAudit.hasScanned,
+          filter: state.workspaceAudit.filter,
+          moduleFilter: state.workspaceAudit.moduleFilter,
+          query: state.workspaceAudit.query,
+          expandedKey: state.workspaceAudit.expandedKey,
+        });
+      } else {
         renderWorkspaceAuditPanel();
       }
       return;
@@ -1791,6 +1820,7 @@ if (studioAuditHost) {
         filter: state.workspaceAudit.filter,
         moduleFilter: state.workspaceAudit.moduleFilter,
         query: state.workspaceAudit.query,
+        expandedKey: state.workspaceAudit.expandedKey,
       });
     }
   });

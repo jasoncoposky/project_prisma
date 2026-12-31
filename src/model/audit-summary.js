@@ -31,8 +31,71 @@ function compareCodeUnits(a, b) {
 }
 
 /**
- * Aggregates workspace-level contract strength counts and mutation-testing metrics
- * across a list of `telos ws explain --json` function reports.
+ * Extracts normalized Trusted Computing Base (TCB) assumption entries and counts
+ * from a single `telos ws explain --json` function report.
+ *
+ * Legacy payloads omitting `tcb_*` fields and malformed `tcb_assumptions` values
+ * degrade cleanly to zero counts without throwing.
+ *
+ * @param {object | null | undefined} fn
+ * @returns {{
+ *   assumptions: Array<object>,
+ *   total: number,
+ *   contracted: number,
+ *   uncontracted: number,
+ *   hasOpaque: boolean,
+ * }}
+ */
+export function inspectFunctionTcb(fn) {
+  if (!fn || typeof fn !== 'object' || Array.isArray(fn)) {
+    return { assumptions: [], total: 0, contracted: 0, uncontracted: 0, hasOpaque: false };
+  }
+  const assumptions = Array.isArray(fn.tcb_assumptions)
+    ? fn.tcb_assumptions.filter((a) => a && typeof a === 'object' && !Array.isArray(a))
+    : [];
+
+  const directRaw = Number(fn.tcb_direct_count);
+  const transRaw = Number(fn.tcb_transitive_count);
+  const uncontractedRaw = Number(fn.tcb_uncontracted_count);
+  const safeDirect = Number.isFinite(directRaw) && directRaw > 0 ? directRaw : 0;
+  const safeTrans = Number.isFinite(transRaw) && transRaw > 0 ? transRaw : 0;
+  const safeUncontracted = Number.isFinite(uncontractedRaw) && uncontractedRaw > 0 ? uncontractedRaw : 0;
+
+  if (assumptions.length > 0) {
+    let contracted = 0;
+    let uncontracted = 0;
+    for (const a of assumptions) {
+      if (a.has_contract === true) contracted += 1;
+      else uncontracted += 1;
+    }
+    return {
+      assumptions,
+      total: assumptions.length,
+      contracted,
+      uncontracted,
+      hasOpaque: uncontracted > 0 || safeUncontracted > 0,
+    };
+  }
+
+  const fallbackTotal = safeDirect + safeTrans;
+  if (fallbackTotal > 0) {
+    const uncontracted = Math.min(fallbackTotal, safeUncontracted);
+    return {
+      assumptions: [],
+      total: fallbackTotal,
+      contracted: fallbackTotal - uncontracted,
+      uncontracted,
+      hasOpaque: uncontracted > 0,
+    };
+  }
+
+  return { assumptions: [], total: 0, contracted: 0, uncontracted: 0, hasOpaque: false };
+}
+
+/**
+ * Aggregates workspace-level contract strength counts, mutation-testing metrics,
+ * and Trusted Computing Base (TCB) assumption totals across a list of
+ * `telos ws explain --json` function reports.
  *
  * Only non-null plain object entries are counted so `total_functions` always matches
  * the sum of `counts`.
@@ -53,6 +116,10 @@ export function summarizeWorkspaceAudit(functions = []) {
   let killedByContract = 0;
   let killedByTest = 0;
   let survivingAmbiguities = 0;
+  let tcbFunctions = 0;
+  let tcbTotalAssumptions = 0;
+  let tcbContractedAssumptions = 0;
+  let tcbUncontractedAssumptions = 0;
 
   if (Array.isArray(functions)) {
     for (const fn of functions) {
@@ -74,6 +141,14 @@ export function summarizeWorkspaceAudit(functions = []) {
       if (Array.isArray(fn.ambiguity_questions)) {
         survivingAmbiguities += fn.ambiguity_questions.length;
       }
+
+      const tcb = inspectFunctionTcb(fn);
+      if (tcb.total > 0) {
+        tcbFunctions += 1;
+        tcbTotalAssumptions += tcb.total;
+        tcbContractedAssumptions += tcb.contracted;
+        tcbUncontractedAssumptions += tcb.uncontracted;
+      }
     }
   }
 
@@ -89,6 +164,10 @@ export function summarizeWorkspaceAudit(functions = []) {
     killed_by_test: killedByTest,
     surviving_ambiguities: survivingAmbiguities,
     kill_rate_pct: killRatePct,
+    tcb_functions: tcbFunctions,
+    tcb_total_assumptions: tcbTotalAssumptions,
+    tcb_contracted_assumptions: tcbContractedAssumptions,
+    tcb_uncontracted_assumptions: tcbUncontractedAssumptions,
   };
 }
 
