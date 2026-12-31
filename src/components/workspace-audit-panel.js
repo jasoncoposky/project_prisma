@@ -61,7 +61,7 @@ function renderTcbAssumptionsDetail(tcb) {
         : '(unknown)';
       const cName = typeof entry.c_name === 'string' ? entry.c_name.trim() : '';
       const viaFn = typeof entry.via_fn === 'string' ? entry.via_fn.trim() : '';
-      const isDirect = Boolean(entry.is_direct);
+      const isDirect = entry.is_direct === true;
       const hasContract = entry.has_contract === true;
       const kindLabel = kind === 'extern' && cName ? `extern (${cName})` : kind;
       const originLabel = isDirect ? 'direct' : (viaFn ? `via ${viaFn}` : 'transitive');
@@ -80,7 +80,7 @@ function renderTcbAssumptionsDetail(tcb) {
       return `
         <li class="audit-tcb-item">
           <div class="audit-tcb-item-head">
-            <code class="audit-tcb-symbol">${esc(symbol)}</code>
+            <code class="audit-tcb-symbol" title="${esc(symbol)}">${esc(symbol)}</code>
             <span class="audit-tcb-status audit-tcb-status--${statusTone}">${statusLabel}</span>
           </div>
           <div class="audit-tcb-item-meta">
@@ -292,15 +292,18 @@ export function renderWorkspaceAuditListHtml({
       const fnId = typeof fn.fn_id === 'string' && fn.fn_id ? fn.fn_id : (typeof fn.fn_name === 'string' ? fn.fn_name : '');
       const displayName = typeof fn.fn_name === 'string' && fn.fn_name ? fn.fn_name : fnId || '(unnamed)';
       const rowKey = `${modName}::${fnId}`;
-      const isExpanded = matchesExpandedKey(expandedKey, modName, fnId, displayName);
       const meta = strengthMeta(fn.strength);
       const metric = formatRowMetric(fn);
       const tcb = inspectFunctionTcb(fn);
-      const opaqueCountForTitle = Math.max(
-        tcb.uncontracted,
-        Number.isFinite(Number(fn.tcb_uncontracted_count)) && Number(fn.tcb_uncontracted_count) > 0
-          ? Number(fn.tcb_uncontracted_count)
-          : 0
+      const isExpanded = tcb.total > 0 && matchesExpandedKey(expandedKey, modName, fnId, displayName);
+      const opaqueCountForTitle = Math.min(
+        tcb.total,
+        Math.max(
+          tcb.uncontracted,
+          Number.isFinite(Number(fn.tcb_uncontracted_count)) && Number(fn.tcb_uncontracted_count) > 0
+            ? Number(fn.tcb_uncontracted_count)
+            : 0
+        )
       );
       const tcbBadgeHtml =
         tcb.total > 0
@@ -343,12 +346,13 @@ export function renderWorkspaceAuditListHtml({
                 class="audit-tcb-toggle"
                 data-wa-expand="${esc(rowKey)}"
                 aria-expanded="${isExpanded ? 'true' : 'false'}"
+                aria-label="${esc(`${isExpanded ? 'Collapse' : 'Expand'} ${tcb.total} TCB assumption${tcb.total === 1 ? '' : 's'} for ${displayName}`)}"
               >
                 <span class="audit-tcb-caret" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
                 <span>TCB assumptions (${tcb.total})</span>
               </button>`
             : ''
-        }${isExpanded ? renderTcbAssumptionsDetail(tcb) : ''}</li>
+        }${isExpanded && tcb.total > 0 ? renderTcbAssumptionsDetail(tcb) : ''}</li>
       `;
     })
     .join('');
@@ -552,7 +556,6 @@ export function renderWorkspaceAuditPanelHtml({
       <div
         class="audit-tcb-pill ${tcbPillTone}"
         data-wa-tcb-summary="1"
-        role="status"
         aria-label="TCB Footprint: ${esc(tcbFootprintText)}"
       >
         <span class="audit-tcb-pill-label">TCB Footprint</span>

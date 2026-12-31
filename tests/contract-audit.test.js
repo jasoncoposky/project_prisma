@@ -1214,10 +1214,12 @@ test('renderWorkspaceAuditPanelHtml renders TCB Footprint pill, TCB filter chip,
     expandedKey: 'hipaa_ffi::fn:redact_entry',
   });
 
-  // TCB Footprint summary pill (2 contracted · 1 opaque)
+  // TCB Footprint summary pill (2 contracted · 1 opaque) without noisy live region
   assert.ok(html.includes('audit-tcb-pill'), 'expected .audit-tcb-pill in header');
   assert.ok(html.includes('TCB Footprint'), 'expected TCB Footprint label');
   assert.ok(html.includes('2 contracted · 1 opaque'), 'expected contracted/opaque counts in summary pill');
+  assert.ok(!html.includes('data-wa-tcb-summary="1"\n        role="status"'), 'TCB pill should not use role="status"');
+  assert.ok(!/data-wa-tcb-summary="1"[^>]*role="status"/.test(html), 'TCB pill should not announce on every filter click');
 
   // TCB filter chip with exact function count (2)
   assert.ok(html.includes('data-audit-filter="tcb"'), 'expected data-audit-filter="tcb" chip');
@@ -1230,6 +1232,20 @@ test('renderWorkspaceAuditPanelHtml renders TCB Footprint pill, TCB filter chip,
   assert.ok(html.includes('audit-tcb-badge audit-tcb-badge--opaque'), 'expected opaque badge class');
   assert.ok(html.includes('TCB: 1'), 'expected TCB: 1 badge on digest_blake3');
 
+  // Accessible expand/collapse toggle buttons with aria-expanded and function-specific aria-label
+  assert.ok(
+    html.includes('data-wa-expand="hipaa_ffi::fn:redact_entry"') &&
+      html.includes('aria-expanded="true"') &&
+      html.includes('aria-label="Collapse 2 TCB assumptions for redact_entry"'),
+    'expanded TCB toggle must expose aria-expanded="true" and function-specific Collapse aria-label'
+  );
+  assert.ok(
+    html.includes('data-wa-expand="codec_ffi::fn:digest_blake3"') &&
+      html.includes('aria-expanded="false"') &&
+      html.includes('aria-label="Expand 1 TCB assumption for digest_blake3"'),
+    'collapsed TCB toggle must expose aria-expanded="false" and function-specific Expand aria-label'
+  );
+
   // Pure function row must NOT contain a TCB badge
   const pureRowStart = html.indexOf('data-wa-jump-fn="fn:pure_calc"');
   const pureRowEnd = html.indexOf('</button>', pureRowStart);
@@ -1240,7 +1256,7 @@ test('renderWorkspaceAuditPanelHtml renders TCB Footprint pill, TCB filter chip,
   // Expanded row detail for hipaa_ffi::fn:redact_entry
   assert.ok(html.includes('Trusted Computing Base Assumptions'), 'expected expanded TCB section heading');
   assert.ok(html.includes('audit-tcb-list'), 'expected semantic .audit-tcb-list');
-  assert.ok(html.includes('ext:redact_c'), 'expected extern symbol');
+  assert.ok(html.includes('<code class="audit-tcb-symbol" title="ext:redact_c">ext:redact_c</code>'), 'expected extern symbol with full title tooltip');
   assert.ok(html.includes('extern (c_redact_range)'), 'expected extern with c_name');
   assert.ok(html.includes('via fn:redact_wrapper'), 'expected transitive via_fn label');
   assert.ok(html.includes('CONTRACTED'), 'expected CONTRACTED status badge');
@@ -1261,14 +1277,16 @@ test('renderWorkspaceAuditPanelHtml renders TCB Footprint pill, TCB filter chip,
   assert.ok(opaqueExpandedHtml.includes('ext:blake3_raw'));
   assert.ok(opaqueExpandedHtml.includes('extern (c_blake3_raw)'));
 
-  // 3. Pure workspace shows "0 external assumptions"
+  // 3. Pure workspace shows "0 external assumptions" and stale expandedKey on a pure function does not render an un-collapsible card
   const pureWorkspaceHtml = renderWorkspaceAuditPanelHtml({
     bridgeAvailable: true,
     hasScanned: true,
     functions: [fnsWithTcb[0]],
+    expandedKey: 'pure_mod::fn:pure_calc',
   });
   assert.ok(pureWorkspaceHtml.includes('0 external assumptions'), 'expected 0 external assumptions on pure workspace');
   assert.ok(!pureWorkspaceHtml.includes('audit-tcb-badge'), 'no TCB badges in pure workspace');
+  assert.ok(!pureWorkspaceHtml.includes('data-wa-tcb-detail="1"'), 'stale expandedKey on pure function must not render detail card');
 
   // 4. Filter="tcb" only displays functions with TCB assumptions
   const tcbFilteredHtml = renderWorkspaceAuditPanelHtml({

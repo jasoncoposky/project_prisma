@@ -1773,8 +1773,20 @@ if (studioAuditHost) {
           query: state.workspaceAudit.query,
           expandedKey: state.workspaceAudit.expandedKey,
         });
+        const nextToggle = Array.from(listEl.querySelectorAll('[data-wa-expand]')).find(
+          (el) => el.getAttribute('data-wa-expand') === key
+        );
+        if (nextToggle instanceof HTMLElement) {
+          nextToggle.focus();
+        }
       } else {
         renderWorkspaceAuditPanel();
+        const nextToggle = Array.from(studioAuditHost.querySelectorAll('[data-wa-expand]')).find(
+          (el) => el.getAttribute('data-wa-expand') === key
+        );
+        if (nextToggle instanceof HTMLElement) {
+          nextToggle.focus();
+        }
       }
       return;
     }
