@@ -40,7 +40,7 @@ Prisma Studio provides a full human-in-the-loop visual IDE backed directly by re
 - **Studio Shell Panels**:
   - **Left Dock**: Context-sensitive **Draggable Palette** (auto-switches between L0 Modules, L1 Declarations, and L2 Statement Blocks) + hierarchical **Workspace Outline Tree** with search & click-to-drill navigation.
   - **Center Canvas**: `<prisma-canvas>` with breadcrumb bar, multi-select (`Shift+Click` / marquee drag), context menus (right-click canvas or node), quick-add (`N`), duplicate (`Ctrl/Cmd+D`), delete (`Backspace`/`Delete`), undo/redo (`Ctrl/Cmd+Z` / `Shift+Z`), and zoom-to-fit.
-  - **Right Dock**: Tabbed **Inspector** (adaptive L0/L1/L2/Edge property editor), **Diagnostics** (clickable Z3/typecheck errors that drill straight to the offending function), **Live CDC** (real-time MorpheKVG/agent delta feed), and **Raw `.telos`** S-expression viewer.
+  - **Right Dock**: Tabbed **Inspector** (adaptive L0/L1/L2/Edge property editor), **Audit** (Workspace Contract Audit & **Trusted Computing Base Assumptions** inspector with strength filters, amber/slate `TCB: N` badges, expandable direct/transitive TCB closure, and contract-pinning test synthesis), **Diagnostics** (clickable Z3/typecheck errors that drill straight to the offending function), **Live CDC** (real-time MorpheKVG/agent delta feed), and **Raw `.telos`** S-expression viewer.
 
 #### Bridge HTTP API (`server/studio-bridge.mjs`)
 
@@ -52,6 +52,9 @@ Prisma Studio provides a full human-in-the-loop visual IDE backed directly by re
 | `POST /api/workspace/new` | Scaffold a new Telos workspace directory + initial `.telos` module |
 | `POST /api/workspace/save` | Losslessly serialize modified modules & manifest back to `.telos` files on disk |
 | `POST /api/workspace/verify` | Execute `telos ws verify` on the workspace and return structured Z3/borrow/typecheck diagnostics |
+| `POST /api/explain` | Execute `telos explain --json` on a module/function, returning contract strength, examples/rejections, and direct/transitive TCB assumptions |
+| `POST /api/explain/workspace` | Execute `telos ws explain --json` across the entire workspace, returning per-module contract audit rollups and TCB footprint counts |
+| `POST /api/pin-test` | Persist a Z3-synthesized witness or rejection case as a pinned Telos unit test |
 | `GET /api/cdc/*` | Proxy SSE & replay endpoints from `morphe_cdc_relay` for live agent mutations |
 
 ---
@@ -128,7 +131,7 @@ Pass `--cdc http://127.0.0.1:8090` to `studio-bridge.mjs` (or append `?simulate=
 ## Testing & Verification
 
 ```bash
-npm test               # 18 Node native unit tests (PrismaGraph batch/L2 tree ops, lossless telos-codec + real stdlib Z3 round-trip, Studio Bridge API, layout, undo/redo, live CDC)
+npm test               # 35 Node native unit tests (PrismaGraph batch/L2 tree ops, lossless telos-codec + real stdlib Z3 round-trip, Studio Bridge API, Workspace Audit & TCB rollup/rendering, layout, undo/redo, live CDC)
 npm run verify:browser # 14 Headless Chrome DOM + visual screenshot verification checks (Welcome, real Telos stdlib L0/L1/L2 nested Blockly, Studio desktop & mobile, Lithos PEP)
 npm run demo           # Serves standalone <prisma-canvas> demo at http://localhost:4173/demo/
 ```
