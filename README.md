@@ -131,7 +131,7 @@ Pass `--cdc http://127.0.0.1:8090` to `studio-bridge.mjs` (or append `?simulate=
 ## Testing & Verification
 
 ```bash
-npm test               # 35 Node native unit tests (PrismaGraph batch/L2 tree ops, lossless telos-codec + real stdlib Z3 round-trip, Studio Bridge API, Workspace Audit & TCB rollup/rendering, layout, undo/redo, live CDC)
+npm test               # 39 Node native unit tests (PrismaGraph batch/L2 tree ops, lossless telos-codec + real stdlib Z3 round-trip, Studio Bridge API, Workspace Audit & TCB rollup/rendering, layout, undo/redo, live CDC)
 npm run verify:browser # 14 Headless Chrome DOM + visual screenshot verification checks (Welcome, real Telos stdlib L0/L1/L2 nested Blockly, Studio desktop & mobile, Lithos PEP)
 npm run demo           # Serves standalone <prisma-canvas> demo at http://localhost:4173/demo/
 ```
