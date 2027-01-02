@@ -360,6 +360,193 @@ export function renderWorkspaceAuditListHtml({
   return `<ul class="wa-fn-items" aria-label="Audited functions">${itemsHtml}</ul>`;
 }
 
+function isSpecRunning(specularState, proto, specPath) {
+  if (proto?.running === true) return true;
+  if (!specPath) return false;
+  if (typeof specularState?.runningSpecPath === 'string' && specularState.runningSpecPath === specPath) {
+    return true;
+  }
+  const runningSpecs = specularState?.runningSpecs;
+  if (runningSpecs instanceof Set) return runningSpecs.has(specPath);
+  if (Array.isArray(runningSpecs)) return runningSpecs.includes(specPath);
+  return false;
+}
+
+function formatSpecularMetrics(lastResult) {
+  const distinct = Math.max(0, Number(lastResult?.distinct_states) || 0);
+  const generated = Math.max(0, Number(lastResult?.states_generated) || 0);
+  const depth = Math.max(0, Number(lastResult?.depth) || 0);
+  const elapsed = Math.max(0, Number(lastResult?.elapsed_ms) || 0);
+  return `${distinct} distinct · ${generated} generated · depth ${depth} · ${elapsed} ms`;
+}
+
+/**
+ * Renders the Horizontal Model Checking (Specular TLA+/TLC) dashboard section.
+ *
+ * @param {object} [specularState={}]
+ * @returns {string}
+ */
+export function renderSpecularProtocolsSection(specularState = {}) {
+  const st = specularState && typeof specularState === 'object' ? specularState : {};
+  const loading = Boolean(st.loading);
+  const error = typeof st.error === 'string' ? st.error.trim() : '';
+  const isAvailable =
+    st.available !== undefined
+      ? Boolean(st.available)
+      : st.specularAvailable !== undefined
+        ? Boolean(st.specularAvailable)
+        : true;
+  const protocols = Array.isArray(st.protocols)
+    ? st.protocols.filter((p) => p && typeof p === 'object' && !Array.isArray(p))
+    : [];
+
+  let verifiedCount = 0;
+  let failedCount = 0;
+  for (const proto of protocols) {
+    const lr = proto.lastResult;
+    if (lr && typeof lr === 'object') {
+      if (lr.ok === true) verifiedCount += 1;
+      else if (lr.ok === false) failedCount += 1;
+    }
+  }
+
+  const hasAnyResult = verifiedCount > 0 || failedCount > 0;
+  const pillText =
+    loading && protocols.length === 0
+      ? 'Loading…'
+      : hasAnyResult
+        ? `${verifiedCount}/${protocols.length} verified`
+        : `${protocols.length} protocol${protocols.length === 1 ? '' : 's'}`;
+  const pillTone =
+    failedCount > 0
+      ? 'audit-specular-pill--violation'
+      : protocols.length > 0 && verifiedCount === protocols.length
+        ? 'audit-specular-pill--verified'
+        : 'audit-specular-pill--neutral';
+
+  let bodyHtml = '';
+  if (loading && protocols.length === 0) {
+    bodyHtml = `
+      <div class="audit-specular-empty" role="status">
+        <span class="ca-spinner sm" aria-hidden="true"></span>
+        <span>Discovering TLA+ specifications…</span>
+      </div>
+    `;
+  } else if (protocols.length === 0) {
+    bodyHtml = `<div class="audit-specular-empty">No TLA+ protocol specifications found in <code>specs/tla/</code>.</div>`;
+  } else {
+    const itemsHtml = protocols
+      .map((proto) => {
+        const name = typeof proto.name === 'string' && proto.name.trim() ? proto.name.trim() : '(unnamed)';
+        const specPath = typeof proto.specPath === 'string' ? proto.specPath : '';
+        const cfgPath = typeof proto.cfgPath === 'string' ? proto.cfgPath : '';
+        const hasTraceSpec = proto.hasTraceSpec === true;
+        const lastResult = proto.lastResult && typeof proto.lastResult === 'object' ? proto.lastResult : null;
+        const running = isSpecRunning(st, proto, specPath);
+
+        let statusLabel = 'READY';
+        let statusTone = 'ready';
+        if (running) {
+          statusLabel = 'RUNNING';
+          statusTone = 'running';
+        } else if (lastResult) {
+          const verdict = typeof lastResult.verdict === 'string' ? lastResult.verdict.trim().toUpperCase() : '';
+          if (lastResult.ok === true) {
+            statusLabel = 'VERIFIED';
+            statusTone = 'verified';
+          } else if (verdict === 'TIMEOUT') {
+            statusLabel = 'TIMEOUT';
+            statusTone = 'timeout';
+          } else if (verdict === 'ERROR' || (!verdict && !lastResult.violated_invariant && lastResult.error)) {
+            statusLabel = 'ERROR';
+            statusTone = 'error';
+          } else {
+            statusLabel = 'VIOLATION';
+            statusTone = 'violation';
+          }
+        }
+
+        let resultHtml = '';
+        if (lastResult) {
+          const violatedInv =
+            typeof lastResult.violated_invariant === 'string' ? lastResult.violated_invariant.trim() : '';
+          const resultErr = typeof lastResult.error === 'string' ? lastResult.error.trim() : '';
+          const hasCounts =
+            lastResult.ok === true ||
+            (Number(lastResult.distinct_states) || 0) > 0 ||
+            (Number(lastResult.states_generated) || 0) > 0 ||
+            (Number(lastResult.depth) || 0) > 0 ||
+            (Number(lastResult.elapsed_ms) || 0) > 0;
+          const failureParts = [];
+          if (!lastResult.ok && violatedInv) {
+            failureParts.push(
+              `<div class="audit-specular-failure">Violated invariant: <code>${esc(violatedInv)}</code></div>`
+            );
+          }
+          if (!lastResult.ok && resultErr) {
+            failureParts.push(`<div class="audit-specular-failure">${esc(resultErr)}</div>`);
+          }
+          const metricsHtml = hasCounts
+            ? `<div class="audit-specular-metrics">${esc(formatSpecularMetrics(lastResult))}</div>`
+            : '';
+          resultHtml = `<div class="audit-specular-result">${failureParts.join('')}${metricsHtml}</div>`;
+        }
+
+        const canRun = isAvailable && Boolean(specPath) && Boolean(cfgPath);
+        const btnAttrs = running
+          ? 'disabled aria-busy="true"'
+          : !canRun
+            ? `disabled${!isAvailable ? ' title="Specular TLC runner unavailable"' : ''}`
+            : '';
+
+        return `
+          <li class="audit-specular-item">
+            <div class="audit-specular-item-top">
+              <div class="audit-specular-name-wrap">
+                <span class="audit-specular-name" title="${esc(specPath || name)}">${esc(name)}</span>
+                <span class="audit-specular-badges">
+                  <span class="audit-specular-status audit-specular-status--${statusTone}">${statusLabel}</span>
+                  ${
+                    hasTraceSpec
+                      ? `<span class="audit-specular-trace-badge" title="Loop A trace validation spec available">TRACE</span>`
+                      : ''
+                  }
+                </span>
+              </div>
+              <button
+                type="button"
+                class="btn audit-specular-run-btn"
+                data-wa-specular-run="${esc(specPath)}"
+                data-wa-specular-cfg="${esc(cfgPath)}"
+                aria-label="${esc(`Run TLC model check for ${name}`)}"
+                ${btnAttrs}
+              >${running ? '<span class="ca-spinner sm" aria-hidden="true"></span>Running…' : 'Run TLC'}</button>
+            </div>
+            ${resultHtml}
+          </li>
+        `;
+      })
+      .join('');
+    bodyHtml = `<ul class="audit-specular-list" aria-label="Specular TLA+ protocols">${itemsHtml}</ul>`;
+  }
+
+  const unavailableNoteHtml = !isAvailable
+    ? `<div class="audit-specular-empty" role="note">Specular TLC runner unavailable (requires <code>specular_run.py</code>, <code>tla2tools.jar</code>, and Java).</div>`
+    : '';
+
+  return `
+    <section class="audit-specular" data-wa-specular="1" aria-label="Horizontal Specular Model Checking">
+      <div class="audit-specular-head">
+        <h2 class="audit-specular-heading">Horizontal Model Checking (Specular TLA+/TLC)</h2>
+        <span class="audit-specular-pill ${pillTone}">${esc(pillText)}</span>
+      </div>
+      ${error ? `<div class="audit-specular-error" role="alert">${esc(error)}</div>` : ''}
+      ${unavailableNoteHtml}
+      ${bodyHtml}
+    </section>
+  `;
+}
+
 /**
  * Renders the full right-rail Workspace Contract Audit dashboard HTML.
  *
@@ -379,6 +566,7 @@ export function renderWorkspaceAuditPanelHtml({
   query = '',
   includePrivate = false,
   expandedKey = '',
+  specular = null,
 } = {}) {
   const safeFns = Array.isArray(functions)
     ? functions.filter((fn) => fn && typeof fn === 'object' && !Array.isArray(fn))
@@ -607,6 +795,7 @@ export function renderWorkspaceAuditPanelHtml({
       <div class="wa-fn-list" data-wa-list="1" role="region" aria-label="Audited functions">
         ${listHtml}
       </div>
+      ${specular && typeof specular === 'object' ? renderSpecularProtocolsSection(specular) : ''}
     </div>
   `;
 }

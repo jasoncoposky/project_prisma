@@ -43,6 +43,7 @@ function execFilePromise(cmd, args, { input = null, cwd = undefined, timeout = 6
         resolve({
           ok: !err,
           code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          errnoCode: err && typeof err.code === 'string' ? err.code : '',
           stdout: stdout || '',
           stderr: stderr || '',
           error: err ? err.message : '',
@@ -99,6 +100,9 @@ function sendJson(res, status, obj) {
 function resolveSafePath(realRoot, targetPath, { allowMissing = false } = {}) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     return { ok: false, status: 400, error: 'Missing path' };
+  }
+  if (targetPath.includes('\0')) {
+    return { ok: false, status: 400, error: 'Invalid path' };
   }
   const candidate = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
@@ -290,6 +294,212 @@ function clampOptionalInt(val, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function hasExecutableInPath(binName) {
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, binName);
+    try {
+      if (!fs.statSync(full).isFile()) continue;
+      fs.accessSync(full, fs.constants.X_OK);
+      return true;
+    } catch {
+      // keep searching PATH
+    }
+  }
+  return false;
+}
+
+function computeSpecularSignature(specPath, cfgPath) {
+  const specsDir = path.dirname(specPath);
+  const parts = [];
+  const record = (label, filePath) => {
+    try {
+      const st = fs.statSync(filePath, { bigint: true });
+      if (st.isFile()) {
+        parts.push(`${label}:${st.mtimeNs}:${st.size}`);
+      } else {
+        parts.push(`${label}:nonfile`);
+      }
+    } catch {
+      parts.push(`${label}:missing`);
+    }
+  };
+  record(`cfg:${path.basename(cfgPath)}`, cfgPath);
+  try {
+    const entries = fs.readdirSync(specsDir, { withFileTypes: true });
+    const tlaNames = entries
+      .filter((e) => e.name.endsWith('.tla'))
+      .map((e) => e.name)
+      .sort();
+    for (const name of tlaNames) {
+      record(`tla:${name}`, path.join(specsDir, name));
+    }
+  } catch {
+    record(`tla:${path.basename(specPath)}`, specPath);
+  }
+  return parts.join('|');
+}
+
+function resolveDefaultDendronDir(realRoot, realStatic) {
+  if (process.env.DENDRON_ROOT) return path.resolve(process.env.DENDRON_ROOT);
+  const candidates = [
+    path.resolve(realRoot, 'project_dendron'),
+    path.resolve(realRoot, '..', 'project_dendron'),
+    path.resolve(realStatic, '..', 'project_dendron'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+function listSpecularProtocols(realRoot, specsDir, getCachedResult) {
+  const dirSafe = resolveSafePath(realRoot, specsDir);
+  if (!dirSafe.ok) return [];
+  let dirStat;
+  try {
+    dirStat = fs.statSync(dirSafe.resolved);
+  } catch {
+    return [];
+  }
+  if (!dirStat.isDirectory()) return [];
+
+  let entries;
+  try {
+    entries = fs.readdirSync(dirSafe.resolved, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const protocols = [];
+  for (const ent of entries) {
+    if (!ent.name.endsWith('.tla')) continue;
+    const name = ent.name.slice(0, -4);
+    if (!name || name.endsWith('Trace') || name.endsWith('TraceData')) continue;
+
+    const specSafe = resolveSafePath(realRoot, path.join(dirSafe.resolved, ent.name));
+    const cfgSafe = resolveSafePath(realRoot, path.join(dirSafe.resolved, `${name}.cfg`));
+    if (!specSafe.ok || !cfgSafe.ok) continue;
+
+    try {
+      if (!fs.statSync(specSafe.resolved).isFile() || !fs.statSync(cfgSafe.resolved).isFile()) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+
+    let hasTraceSpec = false;
+    let traceSpecPath = null;
+    const traceTlaSafe = resolveSafePath(realRoot, path.join(dirSafe.resolved, `${name}Trace.tla`));
+    const traceCfgSafe = resolveSafePath(realRoot, path.join(dirSafe.resolved, `${name}Trace.cfg`));
+    if (traceTlaSafe.ok && traceCfgSafe.ok) {
+      try {
+        if (fs.statSync(traceTlaSafe.resolved).isFile() && fs.statSync(traceCfgSafe.resolved).isFile()) {
+          hasTraceSpec = true;
+          traceSpecPath = traceTlaSafe.resolved;
+        }
+      } catch {
+        // ignore unreadable trace spec
+      }
+    }
+
+    protocols.push({
+      name,
+      specPath: specSafe.resolved,
+      cfgPath: cfgSafe.resolved,
+      hasTraceSpec,
+      traceSpecPath,
+      lastResult: typeof getCachedResult === 'function' ? getCachedResult(specSafe.resolved, cfgSafe.resolved) : null,
+    });
+  }
+
+  protocols.sort((a, b) => a.name.localeCompare(b.name));
+  return protocols;
+}
+
+function findSpecularSpecsForDir(realRoot, resolvedDir) {
+  const isInside = (p) => p === realRoot || p.startsWith(realRoot + path.sep);
+  const checkCandidate = (repoCandidate) => {
+    const specsCandidate = path.join(repoCandidate, 'specs', 'tla');
+    const safeSpecs = resolveSafePath(realRoot, specsCandidate);
+    if (!safeSpecs.ok) return null;
+    try {
+      if (fs.statSync(safeSpecs.resolved).isDirectory()) {
+        return { repoDir: repoCandidate, specsDir: safeSpecs.resolved };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const direct = checkCandidate(resolvedDir);
+  if (direct) return direct;
+
+  const parentDir = path.dirname(resolvedDir);
+  if (parentDir !== resolvedDir && isInside(parentDir)) {
+    const parentMatch = checkCandidate(parentDir);
+    if (parentMatch) return parentMatch;
+  }
+
+  return { repoDir: resolvedDir, specsDir: null };
+}
+
+function discoverSpecularRepos(realRoot, maxDepth = 3, getCachedResult = null) {
+  const found = [];
+  const seenSpecsDirs = new Set();
+
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    const specsCandidate = path.join(dir, 'specs', 'tla');
+    if (fs.existsSync(specsCandidate)) {
+      const specsSafe = resolveSafePath(realRoot, specsCandidate);
+      if (specsSafe.ok && !seenSpecsDirs.has(specsSafe.resolved)) {
+        try {
+          if (fs.statSync(specsSafe.resolved).isDirectory()) {
+            const protocols = listSpecularProtocols(realRoot, specsSafe.resolved, getCachedResult);
+            if (protocols.length > 0) {
+              seenSpecsDirs.add(specsSafe.resolved);
+              const verifiedCount = protocols.filter((p) => p.lastResult?.ok === true).length;
+              const failedCount = protocols.filter((p) => p.lastResult && p.lastResult.ok === false).length;
+              found.push({
+                name: path.basename(dir),
+                repoDir: dir,
+                relPath: path.relative(realRoot, dir) || '.',
+                specsDir: specsSafe.resolved,
+                protocolCount: protocols.length,
+                verifiedCount,
+                failedCount,
+                protocols,
+              });
+            }
+          }
+        } catch {
+          // ignore unreadable specs/tla directory
+        }
+      }
+    }
+    if (depth === maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (SKIP_SCAN_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+      walk(path.join(dir, ent.name), depth + 1);
+    }
+  };
+
+  walk(realRoot, 0);
+  found.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return found;
+}
+
 async function getGitDirtyFiles(wsDir) {
   const dirty = new Map();
   const top = await execFilePromise('git', ['-C', wsDir, 'rev-parse', '--show-toplevel'], { timeoutMs: 3000 });
@@ -319,9 +529,55 @@ export function createStudioBridgeServer({
   telosBin = process.env.TELOS_BIN || '/home/darkfell/dev/project_telos/build/telos',
   cdcRelayUrl = process.env.PRISMA_CDC_RELAY || 'http://127.0.0.1:8090',
   cdcPubEndpoint = process.env.TELOS_CDC_PUB_ENDPOINT || '',
+  dendronDir = undefined,
+  specularScript = undefined,
 } = {}) {
   const realRoot = fs.realpathSync(path.resolve(rootDir));
   const realStatic = fs.realpathSync(path.resolve(staticDir));
+  const resolvedDendronDir = dendronDir
+    ? path.resolve(dendronDir)
+    : resolveDefaultDendronDir(realRoot, realStatic);
+  const resolvedSpecularScript = specularScript
+    ? path.resolve(specularScript)
+    : path.join(resolvedDendronDir, 'tools', 'specular', 'specular_run.py');
+
+  // LRU-bounded in-memory per-spec cache & concurrency guard for Specular TLC checks
+  const SPECULAR_CACHE_MAX = 256;
+  const MAX_CONCURRENT_SPECULAR_CHECKS = 2;
+  const specularCache = new Map();
+  const inFlightSpecularSpecs = new Set();
+
+  function getSpecularCache(specPath, cfgPath) {
+    if (!specularCache.has(specPath)) return null;
+    const entry = specularCache.get(specPath);
+    const currentSig = computeSpecularSignature(specPath, cfgPath);
+    if (!entry || entry.cfgPath !== cfgPath || entry.sig !== currentSig) {
+      specularCache.delete(specPath);
+      return null;
+    }
+    specularCache.delete(specPath);
+    specularCache.set(specPath, entry);
+    return entry.result;
+  }
+
+  function setSpecularCache(specPath, cfgPath, sig, result) {
+    if (specularCache.has(specPath)) specularCache.delete(specPath);
+    specularCache.set(specPath, { sig, cfgPath, result, cachedAt: Date.now() });
+    while (specularCache.size > SPECULAR_CACHE_MAX) {
+      const oldestKey = specularCache.keys().next().value;
+      specularCache.delete(oldestKey);
+    }
+  }
+
+  function isSpecularAvailable() {
+    if (!fs.existsSync(resolvedSpecularScript)) return false;
+    const jarPath = path.join(path.dirname(resolvedSpecularScript), 'cache', 'tla2tools.jar');
+    return (
+      fs.existsSync(jarPath) &&
+      hasExecutableInPath('java') &&
+      hasExecutableInPath('python3')
+    );
+  }
 
   // In-memory LRU cache for POST /api/explain and POST /api/explain/workspace responses
   const EXPLAIN_CACHE_MAX = 128;
@@ -782,14 +1038,17 @@ export function createStudioBridgeServer({
       return;
     }
 
-    // Studio Bridge health
-    if (req.method === 'GET' && pathname === '/api/studio/health') {
+    // Studio Bridge health (served at both /api/studio/health and /api/health)
+    if (req.method === 'GET' && (pathname === '/api/studio/health' || pathname === '/api/health')) {
       sendJson(res, 200, {
         ok: true,
         version: '0.2.0',
         rootDir: realRoot,
         telosBin,
         telosAvailable: fs.existsSync(telosBin),
+        dendronDir: resolvedDendronDir,
+        specularScript: resolvedSpecularScript,
+        specularAvailable: isSpecularAvailable(),
         cdcRelayUrl,
       });
       return;
@@ -800,6 +1059,218 @@ export function createStudioBridgeServer({
       const maxDepth = Math.min(5, Math.max(1, Number.parseInt(urlObj.searchParams.get('maxDepth') || '3', 10) || 3));
       const workspaces = discoverWorkspaces(realRoot, maxDepth);
       sendJson(res, 200, { ok: true, rootDir: realRoot, workspaces });
+      return;
+    }
+
+    // Discover Specular TLA+/TLC protocols for a workspace or its parent repo
+    if (req.method === 'GET' && pathname === '/api/workspace/specular') {
+      const dirParam = urlObj.searchParams.get('dir') || '';
+      const safe = resolveSafePath(realRoot, dirParam);
+      if (!safe.ok) return sendJson(res, safe.status, { ok: false, error: safe.error });
+      try {
+        if (!fs.statSync(safe.resolved).isDirectory()) {
+          return sendJson(res, 400, { ok: false, error: `Not a directory: ${dirParam}` });
+        }
+      } catch {
+        return sendJson(res, 404, { ok: false, error: `Path does not exist: ${dirParam}` });
+      }
+      const { repoDir, specsDir } = findSpecularSpecsForDir(realRoot, safe.resolved);
+      const protocols = specsDir ? listSpecularProtocols(realRoot, specsDir, getSpecularCache) : [];
+      sendJson(res, 200, {
+        ok: true,
+        repoDir,
+        specsDir,
+        specularAvailable: isSpecularAvailable(),
+        protocols,
+      });
+      return;
+    }
+
+    // Run Specular TLC model check (Loop B) on a validated .tla/.cfg pair
+    if (req.method === 'POST' && pathname === '/api/workspace/specular/check') {
+      try {
+        const body = await readJsonBody(req);
+        const validateSpecularFile = (rawPath, expectedExt, label) => {
+          if (typeof rawPath !== 'string' || !rawPath.trim()) {
+            return { ok: false, status: 400, error: `Missing ${label}` };
+          }
+          const preSafe = resolveSafePath(realRoot, rawPath, { allowMissing: true });
+          if (!preSafe.ok) return preSafe;
+          if (path.extname(preSafe.resolved).toLowerCase() !== expectedExt) {
+            return { ok: false, status: 400, error: `${label} must have a ${expectedExt} extension` };
+          }
+          const exactSafe = resolveSafePath(realRoot, rawPath);
+          if (!exactSafe.ok) return exactSafe;
+          if (path.extname(exactSafe.resolved).toLowerCase() !== expectedExt) {
+            return { ok: false, status: 400, error: `${label} must have a ${expectedExt} extension` };
+          }
+          try {
+            if (!fs.statSync(exactSafe.resolved).isFile()) {
+              return { ok: false, status: 400, error: `${label} must be a regular file` };
+            }
+          } catch {
+            return { ok: false, status: 404, error: `${label} does not exist` };
+          }
+          return exactSafe;
+        };
+
+        const specSafe = validateSpecularFile(body.specPath, '.tla', 'specPath');
+        if (!specSafe.ok) return sendJson(res, specSafe.status, { ok: false, error: specSafe.error });
+        const cfgSafe = validateSpecularFile(body.cfgPath, '.cfg', 'cfgPath');
+        if (!cfgSafe.ok) return sendJson(res, cfgSafe.status, { ok: false, error: cfgSafe.error });
+
+        const specDir = path.dirname(specSafe.resolved);
+        const cfgDir = path.dirname(cfgSafe.resolved);
+        const protocol = path.basename(specSafe.resolved, path.extname(specSafe.resolved));
+        const cfgStem = path.basename(cfgSafe.resolved, path.extname(cfgSafe.resolved));
+        if (specDir !== cfgDir || protocol !== cfgStem) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'specPath and cfgPath must reside in the same directory with matching stem names',
+          });
+        }
+
+        if (!isSpecularAvailable()) {
+          return sendJson(res, 503, {
+            ok: false,
+            error: 'Specular TLC runner is unavailable (requires specular_run.py, tla2tools.jar, java, and python3).',
+          });
+        }
+
+        if (inFlightSpecularSpecs.has(specSafe.resolved)) {
+          return sendJson(res, 409, {
+            ok: false,
+            error: `TLC model check already in progress for ${protocol}`,
+          });
+        }
+        if (inFlightSpecularSpecs.size >= MAX_CONCURRENT_SPECULAR_CHECKS) {
+          return sendJson(res, 429, {
+            ok: false,
+            error: `Too many concurrent TLC checks (limit: ${MAX_CONCURRENT_SPECULAR_CHECKS})`,
+          });
+        }
+
+        const workers = clampOptionalInt(body.workers, 1, 8) ?? 2;
+        const timeoutSec = clampOptionalInt(body.timeoutSec, 5, 120) ?? 30;
+        const sigBefore = computeSpecularSignature(specSafe.resolved, cfgSafe.resolved);
+
+        inFlightSpecularSpecs.add(specSafe.resolved);
+        try {
+          const startedAt = Date.now();
+          const run = await execFilePromise(
+            'python3',
+            [
+              resolvedSpecularScript,
+              '--mode',
+              'check',
+              '--spec',
+              specSafe.resolved,
+              '--cfg',
+              cfgSafe.resolved,
+              '--workers',
+              String(workers),
+              '--timeout',
+              String(timeoutSec),
+            ],
+            { timeout: (timeoutSec + 10) * 1000 }
+          );
+          const elapsedMs = Math.max(0, Date.now() - startedAt);
+
+          if (run.errnoCode === 'ENOENT') {
+            return sendJson(res, 503, {
+              ok: false,
+              error: `python3 runtime not found: ${run.error}`,
+            });
+          }
+
+          const parsed = extractJsonObject(run.stdout) || extractJsonObject(run.stderr);
+          if (!parsed) {
+            const errMsg = `specular_run.py produced non-JSON output: ${(run.stderr || run.stdout || run.error).slice(0, 500)}`;
+            const errResult = {
+              ok: false,
+              verdict: 'ERROR',
+              states_generated: 0,
+              distinct_states: 0,
+              depth: 0,
+              elapsed_ms: elapsedMs,
+              violated_invariant: '',
+              error: errMsg,
+            };
+            return sendJson(res, 500, { ok: false, protocol, result: errResult, error: errMsg });
+          }
+
+          const verdict = String(parsed.verdict || (parsed.ok ? 'PASS' : 'ERROR'));
+          const passed = verdict === 'PASS' && run.code === 0;
+          const result = {
+            ok: passed,
+            verdict: passed ? 'PASS' : (verdict === 'PASS' ? 'ERROR' : verdict),
+            states_generated: Number(parsed.states_generated) || 0,
+            distinct_states: Number(parsed.distinct_states) || 0,
+            depth: Number(parsed.depth) || 0,
+            elapsed_ms: Number.isFinite(Number(parsed.elapsed_ms)) ? Number(parsed.elapsed_ms) : elapsedMs,
+            violated_invariant: typeof parsed.violated_invariant === 'string' ? parsed.violated_invariant : '',
+            error:
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : passed || verdict === 'VIOLATION'
+                  ? ''
+                  : (run.stderr || run.error || '').slice(0, 500),
+          };
+          if (computeSpecularSignature(specSafe.resolved, cfgSafe.resolved) === sigBefore) {
+            setSpecularCache(specSafe.resolved, cfgSafe.resolved, sigBefore, result);
+          }
+          return sendJson(res, 200, {
+            ok: result.ok,
+            protocol,
+            result,
+          });
+        } finally {
+          inFlightSpecularSpecs.delete(specSafe.resolved);
+        }
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Unified Vertical (Telos) + Horizontal (Specular TLA+/TLC) verification inventory
+    if (req.method === 'GET' && pathname === '/api/verification/summary') {
+      const maxDepth = Math.min(5, Math.max(1, Number.parseInt(urlObj.searchParams.get('maxDepth') || '3', 10) || 3));
+      const workspaces = discoverWorkspaces(realRoot, maxDepth);
+      const repos = discoverSpecularRepos(realRoot, maxDepth, getSpecularCache);
+      const allProtocols = [];
+      for (const repo of repos) {
+        for (const proto of repo.protocols) {
+          allProtocols.push({
+            repo: repo.name,
+            repoDir: repo.repoDir,
+            ...proto,
+          });
+        }
+      }
+      const verifiedCount = allProtocols.filter((p) => p.lastResult?.ok === true).length;
+      const failedCount = allProtocols.filter((p) => p.lastResult && p.lastResult.ok === false).length;
+      const uncheckedCount = allProtocols.length - verifiedCount - failedCount;
+
+      sendJson(res, 200, {
+        ok: true,
+        rootDir: realRoot,
+        telosAvailable: fs.existsSync(telosBin),
+        specularAvailable: isSpecularAvailable(),
+        vertical: {
+          workspaceCount: workspaces.length,
+          moduleCount: workspaces.reduce((acc, w) => acc + (Number(w.moduleCount) || 0), 0),
+          workspaces,
+        },
+        horizontal: {
+          repoCount: repos.length,
+          protocolCount: allProtocols.length,
+          verifiedCount,
+          failedCount,
+          uncheckedCount,
+          repos,
+          protocols: allProtocols,
+        },
+      });
       return;
     }
 

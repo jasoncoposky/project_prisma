@@ -328,6 +328,44 @@ export class WorkspaceSession {
     return data;
   }
 
+  async getWorkspaceSpecular({ dir = this.dir, signal = undefined } = {}) {
+    if (this.mode !== 'bridge-telos' || !this.bridgeAvailable || !dir) {
+      return { ok: false, error: 'Specular discovery requires an open local Telos workspace via Studio Bridge.' };
+    }
+    const fetchInit = {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    };
+    if (signal) fetchInit.signal = signal;
+    const res = await fetch(
+      `${this.apiBase}/api/workspace/specular?dir=${encodeURIComponent(dir)}`,
+      fetchInit
+    );
+    const data = await res.json();
+    if (!res.ok && data.ok !== false) {
+      return { ok: false, error: data.error || `Specular discovery failed (HTTP ${res.status})` };
+    }
+    return data;
+  }
+
+  async runSpecularCheck({ specPath, cfgPath, workers = 2, timeoutSec = 60, signal = undefined } = {}) {
+    if (this.mode !== 'bridge-telos' || !this.bridgeAvailable || !this.dir) {
+      return { ok: false, error: 'Specular model checking requires an open local Telos workspace via Studio Bridge.' };
+    }
+    const fetchInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ specPath, cfgPath, workers, timeoutSec }),
+    };
+    if (signal) fetchInit.signal = signal;
+    const res = await fetch(`${this.apiBase}/api/workspace/specular/check`, fetchInit);
+    const data = await res.json();
+    if (!res.ok && data.ok !== false) {
+      return { ok: false, error: data.error || `Specular TLC check failed (HTTP ${res.status})` };
+    }
+    return data;
+  }
+
   closeWorkspace() {
     this.mode = 'none';
     this.dir = '';

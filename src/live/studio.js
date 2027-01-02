@@ -14,6 +14,7 @@ import { summarizeWorkspaceAudit, countOpenAuditIssues } from '../model/audit-su
 import {
   renderWorkspaceAuditPanelHtml,
   renderWorkspaceAuditListHtml,
+  renderSpecularProtocolsSection,
 } from '../components/workspace-audit-panel.js';
 
 const canvas = document.getElementById('studioCanvas');
@@ -160,6 +161,19 @@ const state = {
     abortController: null,
     lastWithMutations: false,
   },
+  specular: {
+    epoch: 0,
+    loading: false,
+    loadedDir: '',
+    available: false,
+    repoDir: '',
+    specsDir: null,
+    protocols: [],
+    runningSpecs: new Set(),
+    checkAbortControllers: new Map(),
+    error: '',
+    abortController: null,
+  },
   agents: new Map([
     ['Architect', { role: 'Architect', status: 'idle', task: 'Standing by for workspace plan' }],
     ['Implementer', { role: 'Implementer', status: 'idle', task: 'Ready for verified synthesis' }],
@@ -204,6 +218,25 @@ function updateAuditBadge() {
   auditBadgeCount.classList.toggle('has-errors', openIssues > 0);
 }
 
+function buildSpecularViewState() {
+  const sp = state.specular;
+  const showSpecular =
+    canRunWorkspaceAudit() ||
+    sp.loading ||
+    sp.protocols.length > 0 ||
+    Boolean(sp.error);
+  if (!showSpecular) return null;
+  return {
+    loading: sp.loading,
+    available: sp.available,
+    error: sp.error,
+    repoDir: sp.repoDir,
+    specsDir: sp.specsDir,
+    protocols: sp.protocols,
+    runningSpecs: sp.runningSpecs,
+  };
+}
+
 function renderWorkspaceAuditPanel() {
   updateAuditBadge();
   if (!studioAuditHost) return;
@@ -221,7 +254,175 @@ function renderWorkspaceAuditPanel() {
     query: wa.query,
     includePrivate: wa.includePrivate,
     expandedKey: wa.expandedKey,
+    specular: buildSpecularViewState(),
   });
+}
+
+function renderSpecularSectionOnly() {
+  if (!studioAuditHost) return;
+  const existing = studioAuditHost.querySelector('[data-wa-specular="1"]');
+  const viewState = buildSpecularViewState();
+  if (!existing || !viewState) {
+    renderWorkspaceAuditPanel();
+    return;
+  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = renderSpecularProtocolsSection(viewState).trim();
+  const nextEl = tpl.content.firstElementChild;
+  if (nextEl) {
+    existing.replaceWith(nextEl);
+  } else {
+    renderWorkspaceAuditPanel();
+  }
+}
+
+function resetSpecularState() {
+  const sp = state.specular;
+  sp.epoch += 1;
+  if (sp.abortController) {
+    try { sp.abortController.abort(); } catch {}
+    sp.abortController = null;
+  }
+  for (const ac of sp.checkAbortControllers.values()) {
+    try { ac.abort(); } catch {}
+  }
+  sp.checkAbortControllers.clear();
+  sp.loading = false;
+  sp.loadedDir = '';
+  sp.available = Boolean(session.bridgeInfo?.specularAvailable);
+  sp.repoDir = '';
+  sp.specsDir = null;
+  sp.protocols = [];
+  sp.runningSpecs.clear();
+  sp.error = '';
+}
+
+function focusSpecularRunButton(specPath, { allowBodyFocus = false } = {}) {
+  if (!studioAuditHost || !specPath || panelAudit?.hidden) return;
+  const specularEl = studioAuditHost.querySelector('[data-wa-specular="1"]');
+  const active = document.activeElement;
+  const canMoveFocus =
+    (allowBodyFocus && active === document.body) ||
+    Boolean(specularEl && specularEl.contains(active));
+  if (!canMoveFocus) return;
+  const btn = Array.from(studioAuditHost.querySelectorAll('[data-wa-specular-run]')).find(
+    (el) => el.getAttribute('data-wa-specular-run') === specPath
+  );
+  if (btn instanceof HTMLElement && !btn.disabled) {
+    btn.focus();
+  }
+}
+
+async function loadWorkspaceSpecular({ force = false } = {}) {
+  if (!canRunWorkspaceAudit()) {
+    resetSpecularState();
+    renderWorkspaceAuditPanel();
+    return;
+  }
+  const sp = state.specular;
+  const targetDir = session.dir;
+  if (!force && sp.loadedDir === targetDir && !sp.error) return;
+
+  if (sp.abortController) {
+    try { sp.abortController.abort(); } catch {}
+    sp.abortController = null;
+  }
+  const ac = new AbortController();
+  sp.abortController = ac;
+  const epoch = sp.epoch;
+  sp.loading = true;
+  sp.error = '';
+  renderSpecularSectionOnly();
+
+  try {
+    const res = await session.getWorkspaceSpecular({ dir: targetDir, signal: ac.signal });
+    if (ac.signal.aborted || epoch !== sp.epoch || sp.abortController !== ac || session.dir !== targetDir) return;
+    if (res && res.ok) {
+      sp.available = Boolean(res.specularAvailable);
+      sp.repoDir = res.repoDir || '';
+      sp.specsDir = res.specsDir || null;
+      sp.protocols = Array.isArray(res.protocols) ? res.protocols : [];
+      sp.loadedDir = targetDir;
+      sp.error = '';
+    } else {
+      sp.error = res?.error || 'Failed to discover Specular TLA+ specifications';
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError' || ac.signal.aborted || epoch !== sp.epoch || session.dir !== targetDir) return;
+    sp.error = err?.message || 'Failed to discover Specular TLA+ specifications';
+  } finally {
+    if (epoch === sp.epoch && sp.abortController === ac) {
+      sp.abortController = null;
+      sp.loading = false;
+      renderSpecularSectionOnly();
+    }
+  }
+}
+
+async function runWorkspaceSpecularCheck(specPath, cfgPath) {
+  if (!canRunWorkspaceAudit() || !specPath || !cfgPath) return;
+  const sp = state.specular;
+  if (sp.runningSpecs.has(specPath)) return;
+
+  const targetDir = session.dir;
+  const epoch = sp.epoch;
+  const ac = new AbortController();
+  const protoEntry = sp.protocols.find((p) => p && p.specPath === specPath);
+  const protoName = protoEntry?.name || specPath;
+
+  sp.runningSpecs.add(specPath);
+  sp.checkAbortControllers.set(specPath, ac);
+  sp.error = '';
+  renderSpecularSectionOnly();
+  announce(`Running TLC model check for ${protoName}…`);
+
+  try {
+    const res = await session.runSpecularCheck({ specPath, cfgPath, signal: ac.signal });
+    if (ac.signal.aborted || epoch !== sp.epoch || session.dir !== targetDir) return;
+    if (res && res.result && typeof res.result === 'object') {
+      const idx = sp.protocols.findIndex((p) => p && p.specPath === specPath);
+      if (idx >= 0) {
+        sp.protocols[idx] = { ...sp.protocols[idx], lastResult: res.result };
+      }
+      const verdict = typeof res.result.verdict === 'string' ? res.result.verdict.toUpperCase() : '';
+      if (res.result.ok) {
+        announce(
+          `TLC verified ${res.protocol || protoName}: ${res.result.distinct_states} distinct states in ${res.result.elapsed_ms} ms`
+        );
+      } else if (verdict === 'TIMEOUT') {
+        announce(`TLC timed out for ${res.protocol || protoName}: ${res.result.error || 'execution limit exceeded'}`);
+      } else if (verdict === 'ERROR') {
+        announce(`TLC error for ${res.protocol || protoName}: ${res.result.error || 'unexpected TLC error'}`);
+      } else {
+        const reason = res.result.violated_invariant || res.result.error || 'invariant violation';
+        announce(`TLC violation in ${res.protocol || protoName}: ${reason}`);
+      }
+    } else {
+      const errMsg = res?.error || `TLC model check failed for ${protoName}`;
+      sp.error = errMsg;
+      announce(`TLC check failed: ${errMsg}`);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError' || ac.signal.aborted || epoch !== sp.epoch || session.dir !== targetDir) return;
+    sp.error = err?.message || `TLC model check error for ${protoName}`;
+    announce(`TLC check error: ${sp.error}`);
+  } finally {
+    if (sp.checkAbortControllers.get(specPath) === ac) {
+      sp.checkAbortControllers.delete(specPath);
+    }
+    if (epoch === sp.epoch && session.dir === targetDir) {
+      const prevSpecularEl = studioAuditHost?.querySelector('[data-wa-specular="1"]');
+      const shouldRestoreFocus =
+        !panelAudit?.hidden &&
+        (document.activeElement === document.body ||
+          Boolean(prevSpecularEl && prevSpecularEl.contains(document.activeElement)));
+      sp.runningSpecs.delete(specPath);
+      renderSpecularSectionOnly();
+      if (shouldRestoreFocus) {
+        focusSpecularRunButton(specPath, { allowBodyFocus: true });
+      }
+    }
+  }
 }
 
 function resetWorkspaceAudit({ preserveFilters = false } = {}) {
@@ -242,6 +443,9 @@ function resetWorkspaceAudit({ preserveFilters = false } = {}) {
     wa.moduleFilter = '';
     wa.query = '';
     wa.includePrivate = false;
+  }
+  if (!preserveFilters || !canRunWorkspaceAudit() || state.specular.loadedDir !== session.dir) {
+    resetSpecularState();
   }
   renderWorkspaceAuditPanel();
 }
@@ -805,6 +1009,7 @@ async function runWorkspaceAudit({ withMutations = false, forceRefresh = false }
   wa.error = '';
   wa.lastWithMutations = Boolean(withMutations);
   renderWorkspaceAuditPanel();
+  loadWorkspaceSpecular({ force: forceRefresh });
   announce(
     withMutations
       ? 'Auditing workspace contracts with mutations (Z3 + ORC LLJIT)…'
@@ -1361,6 +1566,7 @@ async function openLocalDir(dir, { skipHistory = false } = {}) {
     const { graph } = await session.openLocalWorkspace(dir);
     state.showingSample = false;
     applyLoadedGraph(graph);
+    loadWorkspaceSpecular({ force: true });
     startWorkspaceWatch(session.dir);
     if (!skipHistory) recordNavHistory();
     announce(`Opened local Telos workspace: ${graph.title}`);
@@ -1724,12 +1930,27 @@ for (const lens of listLenses()) {
 }
 
 tabInspectorBtn.addEventListener('click', () => setRightTab('inspector'));
-if (tabAuditBtn) tabAuditBtn.addEventListener('click', () => setRightTab('audit'));
+if (tabAuditBtn) {
+  tabAuditBtn.addEventListener('click', () => {
+    setRightTab('audit');
+    if (canRunWorkspaceAudit()) {
+      loadWorkspaceSpecular();
+    }
+  });
+}
 tabLiveBtn.addEventListener('click', () => setRightTab('live'));
 
 if (studioAuditHost) {
   studioAuditHost.addEventListener('click', (e) => {
     if (!(e.target instanceof Element)) return;
+    const specularRunBtn = e.target.closest('[data-wa-specular-run]');
+    if (specularRunBtn) {
+      const specPath = specularRunBtn.getAttribute('data-wa-specular-run') || '';
+      const cfgPath = specularRunBtn.getAttribute('data-wa-specular-cfg') || '';
+      runWorkspaceSpecularCheck(specPath, cfgPath);
+      return;
+    }
+
     const actBtn = e.target.closest('[data-wa-act]');
     if (actBtn) {
       const act = actBtn.getAttribute('data-wa-act');
@@ -1940,6 +2161,9 @@ verifyWsBtn.addEventListener('click', () => handleVerifyWorkspace());
 if (auditWsBtn) {
   auditWsBtn.addEventListener('click', () => {
     setRightTab('audit');
+    if (canRunWorkspaceAudit()) {
+      loadWorkspaceSpecular();
+    }
     if (
       canRunWorkspaceAudit() &&
       !state.workspaceAudit.hasScanned &&
